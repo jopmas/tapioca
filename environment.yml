@@ -3,17 +3,17 @@ channels:
   - conda-forge
   - defaults
 dependencies:
-  - python >= 3.10
+  - python = 3.14.6
+  - xarray = 2026.4.0
+  - scipy = 1.18.0
+  - numpy = 2.4.6
+  - shapely = 2.1.2
+  - numba = 0.65.1
+  - h5py = 3.16.0
+  - h5netcdf = 1.8.1
+  - dask = 2026.6.0
   - pip
   - matplotlib
-  - xarray >= 2025
-  - pythreejs
+  - ipyvtklink
   - jupyterlab
   - ipython
-  - scipy
-  - numpy 
-  - ipyvtklink
-  - shapely
-  - numba
-  - h5netcdf
-  - dask

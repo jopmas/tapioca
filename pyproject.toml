@@ -12,7 +12,7 @@ license = {file = "LICENSE"}
 
 authors = [
   {name = "João Bueno", email = "jbueno@usp.br"},
-  {name = "João Pedro Macedo", email = ""},
+  {name = "João Pedro Macedo", email = "emaildomonitor@monitor.br"},
   {name = "Victor Sacek", email="sacek@usp.br"},
 ]
 
@@ -25,15 +25,15 @@ classifiers = [
 ]
 
 dependencies = [
-    "numpy",
-    "xarray>=2025.0.0",
+    "numpy=2.4.6",
+    "xarray>=2026.4.0",
     "matplotlib",
-    "scipy",
-    "h5py",
-    "h5netcdf",     
-    "shapely>=2.1.2",
-    "numba",
-    "dask"
+    "scipy=1.18.1",
+    "h5py=3.16.0",
+    "h5netcdf=1.8.1",     
+    "shapely=2.1.2",
+    "numba=0.65.1",
+    "dask=2026.6.0"
 ]
 
 

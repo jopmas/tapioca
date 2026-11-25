@@ -554,7 +554,7 @@ class MandyocScen:
         if len(target_name) == 0:
             target_name = 'selected'
         
-        elif len(source_name) == 0:
+        if len(source_name) == 0:
             source_name = 'original'
         
         source_path = f'/particles/{source_name}'

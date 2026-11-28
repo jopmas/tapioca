@@ -367,7 +367,7 @@ DEFAULT_PARAMS:dict = {
     "solver": "direct",
     "denok": 1e-14,
     "particles_per_element": 40,
-    "surface_particles_per_element": 40,
+    "surface_particles_per_element": 6,   # about the particles per element along x: the cost of the diffusion of the surface grows with its square
     "particles_perturb_factor": 0.7,
     "rtol": 1.0e-7,
     "RK4": "Euler",

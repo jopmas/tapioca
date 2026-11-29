@@ -339,6 +339,9 @@ PARAMS_TYPES = {
     'strain_sed':float,
     'a2l':str, 
 
+    ## mandyocjll: checkpoints (restart with mandyocjll -restart), FSSA of the C++ code, refined mesh (x_nodes.txt, z_nodes.txt)
+    'snapshot_interval':float, 'snapshot_files':int, 'fssa_legacy':str, 'mesh_from_ascii':str,
+
     ## FastScape (sp_mode = fastscape, mandyocjll; units of FastScape: m and yr)
     'fastscape_kf':float, 'fastscape_kfsed':float, 'fastscape_m':float, 'fastscape_n':float,
     'fastscape_kd':float, 'fastscape_kdsed':float, 'fastscape_g':float, 'fastscape_gsed':float, 'fastscape_p':float,

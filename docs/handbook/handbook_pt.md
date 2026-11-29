@@ -168,8 +168,12 @@ Toda configuração também pode ser dada na linha de comando (por exemplo `--re
 | `custom_veloc_field` | nenhum | script em Python que constrói a velocidade |
 | `custom_temp_field` | nenhum | script em Python que altera a temperatura inicial (pluma, base quente, ...) |
 | `temperature_solver` | `2D` | `2D` (toda a litosfera) ou `columns` (cada coluna) |
+| `refine_x`, `refine_z` | nenhum | malha refinada (só mandyocjll): zonas `início, fim, espaçamento`, separadas por `;` (abaixo) |
 | `code` | `mandyoc` | código chamado pelo script de execução: `mandyoc` ou `mandyocjll` |
 | `min_thickness`, `sampling` | 1 km, 100 m | camadas finas removidas; amostragem vertical do desenho |
+
+
+**Malha refinada** (só mandyocjll, `code = mandyocjll`). `refine_x = 550 km, 850 km, 2.5 km` refina x entre 550 e 850 km, e `refine_z = 0 km, 120 km, 2.5 km` as profundidades de 0 a 120 km abaixo do topo do domínio (o ar incluído); várias zonas são separadas por `;`. A malha continua estruturada: uma zona em x refina a coluna inteira de elementos, da base ao topo, e uma zona em profundidade a linha inteira, por isso elas são configurações do `setup` e não formas desenhadas (uma forma pareceria uma caixa). Fora das zonas o espaçamento é `dx` e `dz`, e ele cresce 10% por elemento entre uma zona e o espaçamento grosso; o espaçamento de uma zona pode mudar menos de 1%, para que os elementos preencham o domínio. O cenário é construído numa grade uniforme com o espaçamento mais fino, o que mantém o detalhe do desenho nas zonas, e escrito na malha refinada: `x_nodes.txt`, `z_nodes.txt` e `mesh_from_ascii = True` no `param.txt`. As zonas aparecem sombreadas no `numerical_setup.png`.
 
 Chaves do `param.txt` do Mandyoc que não são configurações do experimento (por exemplo `particles_per_element`) também podem ir na descrição do `setup` e são copiadas para o `param.txt`. Configurações desconhecidas e valores inválidos são erros (`SVGInputError`), com uma mensagem que diz qual é o problema.
 

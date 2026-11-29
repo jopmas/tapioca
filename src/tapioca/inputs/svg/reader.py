@@ -164,7 +164,7 @@ EXPERIMENT_KEYS = ("regime", "velocity", "moving_boundary", "time_max", "quiesce
                    "magmatism", "magmatism_extraction", "magmatism_Ts0", "preset_initial_temperature",
                    "preset_temperature_mode", "preset_time", "temperature_solver", "water_layer", "magmatic_layer",
                    "heat_capacity", "thermal_expansion_coefficient", "gravity_acceleration",
-                   "custom_veloc_field", "custom_temp_field", "code",
+                   "custom_veloc_field", "custom_temp_field", "code", "refine_x", "refine_z",
                    # surface processes and sedimentation (see SVGScenario)
                    "sp_surface_processes", "sp_mode", "sp_format", "sediment_layer", "ti_sed", "tf_sed", "dt_sed",
                    "sedimentation_rate", "Ld", "base_level") + SP_PARAMS  # settings of the experiment in the domain description

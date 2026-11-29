@@ -1090,3 +1090,37 @@ def test_preset_temperature_field_from_ascii(tmp_path):
     assert np.allclose(temperature.values, values.reshape(nz, nx))
     with pytest.raises(ValueError):
         read_preset_temperature_field(str(tmp_path / 'input_temperature_0.txt'), time=10.0)
+
+
+def test_refined_mesh(tmp_path):
+    """refine_x and refine_z (mandyocjll): built on the finest grid, written on the refined mesh with its nodes."""
+    scenario = build_scenario("rifting", code="mandyocjll", refine_x="550, 850, 2.5", refine_z="0 km, 120 km, 2500 m")
+    assert scenario.refine_x == [(550e3, 850e3, 2500.0)] and scenario.refine_z == [(0.0, 120e3, 2500.0)]
+    assert np.isclose(scenario.dx, 2500.0) and np.isclose(scenario.dz, 2500.0)      # the grid where it is built
+    with quiet():
+        scenario.write_all(str(tmp_path), plots=False, scripts=False)
+    params = (tmp_path / "param.txt").read_text()
+    nx, nz = int(re.search(r"^nx\s*=\s*(\d+)", params, re.M).group(1)), int(re.search(r"^nz\s*=\s*(\d+)", params, re.M).group(1))
+    assert re.search(r"^mesh_from_ascii\s*= True", params, re.M)
+    x, z = np.loadtxt(tmp_path / "x_nodes.txt"), np.loadtxt(tmp_path / "z_nodes.txt")
+    assert len(x) == nx and len(z) == nz and x[0] == 0 and np.isclose(x[-1], scenario.Lx) and np.isclose(z[0], -scenario.Lz) and z[-1] == 0
+    dx, dz = np.diff(x), np.diff(z)
+    assert np.isclose(dx[(x[:-1] > 560e3) & (x[1:] < 840e3)], 2500.0, rtol=1e-2).all() and dx.max() <= scenario.coarse_dx * 1.0001   # the spacing is adjusted (< 1%) to fill the domain
+    assert np.isclose(dz[z[:-1] > -110e3], 2500.0, rtol=1e-2).all()
+    assert np.all(dx[1:] / dx[:-1] < 1.12) and np.all(dx[:-1] / dx[1:] < 1.12)        # gradual transition
+    assert len(np.loadtxt(tmp_path / "input_temperature_0.txt")) == nx * nz
+    assert len(np.loadtxt(tmp_path / "input_velocity_0.txt")) == 2 * nx * nz
+    rows = [l for l in (tmp_path / "interfaces.txt").read_text().splitlines() if re.match(r"^\s*[-+\d.]", l)]
+    assert len(rows) == nx
+    T = np.loadtxt(tmp_path / "input_temperature_0.txt").reshape(nz, nx)
+    assert T[0].min() > 1000 and np.allclose(T[-1], 0)                                 # bottom first, air at the top
+    assert "Refined mesh" in "\n".join(scenario.infos("x"))
+
+
+@pytest.mark.parametrize("settings, message", [
+    ({"refine_x": "550, 850, 2.5"}, "need code = mandyocjll"),
+    ({"refine_x": "550, 850", "code": "mandyocjll"}, "start, end, spacing"),
+    ({"refine_z": "0, 500, 2.5", "code": "mandyocjll"}, "must be inside")])
+def test_refined_mesh_errors(settings, message):
+    with pytest.raises(SVGInputError, match=message):
+        build_scenario("rifting", **settings)

@@ -169,7 +169,10 @@ Every setting can also be given on the command line (e.g. `--regime`, `--dx`) or
 | `custom_temp_field` | none | Python script that changes the initial temperature (plume, hot base, ...) |
 | `temperature_solver` | `2D` | `2D` (whole lithosphere) or `columns` (each column) |
 | `code` | `mandyoc` | code called by the run script: `mandyoc` or `mandyocjll` |
+| `refine_x`, `refine_z` | none | refined mesh (mandyocjll only): zones `start, end, spacing`, separated by `;` (below) |
 | `min_thickness`, `sampling` | 1 km, 100 m | thin layers removed; vertical sampling of the drawing |
+
+**Refined mesh** (mandyocjll only, `code = mandyocjll`). `refine_x = 550 km, 850 km, 2.5 km` refines x between 550 and 850 km, and `refine_z = 0 km, 120 km, 2.5 km` the depths from 0 to 120 km below the top of the domain (the air included); several zones are separated by `;`. The mesh stays structured: a zone in x refines the whole column of elements, from the bottom to the top, and a zone in depth the whole row, which is why they are settings of the `setup` and not shapes (a shape would look like a box). Outside the zones the spacing is `dx` and `dz`, and it grows by 10% per element between a zone and the coarse spacing; the spacing of a zone may change by less than 1%, so that the elements fill the domain. The scenario is built on a uniform grid with the finest spacing, so the detail of the drawing is kept in the zones, and written on the refined mesh: `x_nodes.txt`, `z_nodes.txt` and `mesh_from_ascii = True` in `param.txt`. The zones are shaded in `numerical_setup.png`.
 
 Keys of the `param.txt` of Mandyoc that are not settings of the experiment (e.g. `particles_per_element`) may also go in the description of the `setup` and are copied to `param.txt`. Unknown settings and invalid values are errors (`SVGInputError`), with a message that names the problem.
 

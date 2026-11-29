@@ -33,6 +33,8 @@ experiment:
     custom_temp_field = build_temp.py          (Python script with build_temperature(scenario), e.g. a plume)
     temperature_solver = 2D                    (2D or columns)
     code = mandyoc                             (mandyoc or mandyocjll: code that the run script calls)
+    refine_x = 550 km, 850 km, 2.5 km          (mandyocjll: refined mesh, whole columns; zones separated by ;)
+    refine_z = 0 km, 120 km, 2.5 km            (mandyocjll: refined depths below the top, whole rows)
     min_thickness = 1 km
     water_layer = water                        (drawn below the air, or a template outside the domain)
     sp_surface_processes = True                (surface processes, see below)
@@ -113,6 +115,7 @@ from ._variables import (REGIMES, MANTLE_RHEOLOGIES, SYSTEMS, DEFAULT_PARAMS, SP
                          HYPATIA_CONDA_SCRIPT, CODES, MANDYOCJLL_RUN_SCRIPT, MANDYOCJLL_HYPATIA_SCRIPT,
                          MANDYOCJLL_POST_PROCESSING_SCRIPT, MANDYOCJLL_UNSUPPORTED)
 from .materials import MandyocLayer, BASALT, AIR
+from .refined_mesh import refined_nodes, regrid_inputs
 from ... import __version__
 from .reader import (SVGInputError, SETUP_LABEL, MIN_THICKNESS, SAMPLING, EXPERIMENT_KEYS, SVG_VERSION, INKSCAPE_VERSION,
                      svg_versions, read_setup, layers_from_svg, layers_to_builder, points_from_spacing, parse_quantity,
@@ -280,21 +283,32 @@ class SVGScenario(SVGChecks, VerboseExtension):
         self.svg_version, self.inkscape_version = svg_versions(svg_file)
         self._check_svg_versions(svg_file, self.svg_version, self.inkscape_version, SVG_VERSION, INKSCAPE_VERSION)
 
-        #domain and resolution
+        #numerical experiment: argument > SVG > default
+        self._experiment = setup.get('experiment', {})
+        self.source = {}
+
+        #domain and resolution; with refine_x or refine_z (mandyocjll), the scenario is built on a uniform grid with
+        #the finest spacing and written on the refined mesh (see refined_mesh.py)
         self.Lx, self.Lz = setup['Lx'], setup['Lz']
         self.Nx = points_from_spacing(self.Lx, dx * 1.0e3, 'dx') if(dx) else setup['Nx']
         self.Nz = points_from_spacing(self.Lz, dz * 1.0e3, 'dz') if(dz) else setup['Nz']
         self._check_domain(self.Lx, self.Lz, self.Nx, self.Nz)
+        self.refine_x = self._read_refinement('refine_x', settings.get('refine_x'), self.Lx)    #[(x1, x2, dx)] m
+        self.refine_z = self._read_refinement('refine_z', settings.get('refine_z'), self.Lz)    #[(depth1, depth2, dz)] m
+        self.coarse_dx, self.coarse_dz = self.Lx / (self.Nx - 1), self.Lz / (self.Nz - 1)
+        if(self.refine_x):
+            self.Nx = int(round(self.Lx / min(min(h for _, _, h in self.refine_x), self.coarse_dx))) + 1
+        if(self.refine_z):
+            self.Nz = int(round(self.Lz / min(min(h for _, _, h in self.refine_z), self.coarse_dz))) + 1
         self.x = np.linspace(0, self.Lx, self.Nx)
         self.z = np.linspace(self.Lz, 0, self.Nz)
         self.X, self.Z = np.meshgrid(self.x, self.z)
         self.dx = self.Lx / (self.Nx - 1)
         self.dz = self.Lz / (self.Nz - 1)
 
-        #numerical experiment: argument > SVG > default
-        self._experiment = setup.get('experiment', {})
-        self.source = {}
         self._read_settings(settings)
+        if((self.refine_x or self.refine_z) and self.code != 'mandyocjll'):
+            self._fail("refine_x and refine_z (refined mesh) need code = mandyocjll: the C++ Mandyoc has only uniform meshes.")
 
         #layers
         self.asthenosphere_label = asthenosphere_label
@@ -1349,6 +1363,9 @@ class SVGScenario(SVGChecks, VerboseExtension):
         for c in self.time_conditions():
             builder.set_time_conditions(c.param, c)
         builder.export_time_conditions()
+        if(self.refine_x or self.refine_z):   #the files written on the uniform grid, interpolated on the refined mesh
+            x_nodes, z_nodes = self.mesh_nodes()
+            self.custom_files += regrid_inputs(output_dir, self.x, -self.z, x_nodes, z_nodes)
 
         if(scripts):
             self.write_scripts(output_dir, system=system, ncores=ncores, mandyoc_options=mandyoc_options,
@@ -1369,7 +1386,7 @@ class SVGScenario(SVGChecks, VerboseExtension):
             self.zip_inputs(output_dir)
 
     #files written by write_all (those that exist are zipped by zip_inputs)
-    INPUT_FILES = ['interfaces.txt', 'param.txt', 'input_temperature_0.txt', 'input_velocity_0.txt', 'vel_bc.txt',
+    INPUT_FILES = ['interfaces.txt', 'param.txt', 'input_temperature_0.txt', 'input_velocity_0.txt', 'x_nodes.txt', 'z_nodes.txt', 'vel_bc.txt',
                    'velz_bc.txt', 'scale_bcv.txt', 'SP_vc.txt', 'sediment_layers.txt', 'sedimentation_rate.txt',
                    'base_level.txt', 'numerical_setup.png', 'initial_temperature.png',
                    'run_linux.sh', 'run_mac.sh', 'run_hypatia.sh', '0_organize_outputs.sh', 'zipper.sh']
@@ -1403,6 +1420,45 @@ class SVGScenario(SVGChecks, VerboseExtension):
     ###########################################################################
 
     ## This is a useful function that could be inside the MandyocBuilder class
+    def _read_refinement(self, name, value, length):
+        '''
+        Zones of a refined mesh (mandyocjll): "x1, x2, dx; x1, x2, dx; ..." (km without unit) or a list of tuples in m.
+        For refine_z the positions are depths below the top of the domain. Returns [(a, b, spacing)] in m.
+        '''
+        value = self._setting(name, value, None)
+        if(value is None or value == ''):
+            return []
+        where = f"Setting of {self.svg_file}"
+        zones = []
+        items = value if(isinstance(value, (list, tuple))) else [z for z in str(value).split(';') if z.strip()]
+        for item in items:
+            parts = item if(isinstance(item, (list, tuple))) else [p for p in item.split(',') if p.strip()]
+            if(len(parts) != 3):
+                self._fail(f"{name}: each zone is 'start, end, spacing' (found '{item}').")
+            a, b, h = [float(p) if(isinstance(p, (int, float))) else parse_quantity(p, 'length', where, name, default_unit='km')
+                       for p in parts]
+            if(not (0 <= a < b <= length) or h <= 0):
+                self._fail(f"{name}: the zone {a/1e3:g} to {b/1e3:g} km must be inside 0 to {length/1e3:g} km, with a positive spacing.")
+            zones.append((a, b, h))
+        return zones
+
+    def mesh_nodes(self):
+        '''Nodes of the refined mesh (mandyocjll): x from 0 to Lx and z from -Lz to 0 (z of the outputs), in m.'''
+        x_nodes = refined_nodes(0.0, self.Lx, self.coarse_dx, self.refine_x) if(self.refine_x) else self.x
+        z_nodes = (refined_nodes(-self.Lz, 0.0, self.coarse_dz, [(-b, -a, h) for a, b, h in self.refine_z])
+                   if(self.refine_z) else -self.z)
+        return x_nodes, z_nodes
+
+    def _refinement_infos(self):
+        if(not (self.refine_x or self.refine_z)):
+            return []
+        x_nodes, z_nodes = self.mesh_nodes()
+        zone = lambda zs: '; '.join(f"{a/1e3:g}-{b/1e3:g} km at {h/1e3:g} km" for a, b, h in zs) or 'none'
+        return [f"Refined mesh (mandyocjll, x_nodes.txt and z_nodes.txt): {len(x_nodes)} x {len(z_nodes)} nodes, "
+                f"coarse spacing {self.coarse_dx/1e3:g} x {self.coarse_dz/1e3:g} km",
+                f"\trefine_x: {zone(self.refine_x)}", f"\trefine_z (depth): {zone(self.refine_z)}",
+                f"\tbuilt on a uniform grid of {self.Nx} x {self.Nz} nodes and interpolated on the refined mesh"]
+
     def infos(self, name=''):
         '''Description of the scenario (list of lines).'''
         layers, ix = self.layers, self.idx_profile
@@ -1412,7 +1468,7 @@ class SVGScenario(SVGChecks, VerboseExtension):
                  f"(tested: SVG {SVG_VERSION}, Inkscape {INKSCAPE_VERSION})",
                  ' ', 'Domain parameters:',
                  f"\tLx: {self.Lx*1.0e-3} km", f"\tLz: {self.Lz*1.0e-3} km", f"\tNx: {self.Nx}", f"\tNz: {self.Nz}",
-                 f"Resolution dx x dz: {1.0e-3*self.dx} x {1.0e-3*self.dz} km2", ' ',
+                 f"Resolution dx x dz: {1.0e-3*self.dx} x {1.0e-3*self.dz} km2", *self._refinement_infos(), ' ',
                  f'Time limit: {self.time_max/1.0e6} Myr']
         if(self.variable_bcv):
             lines += [f"Extension: 0 - {self.ti_convergence} Myr",
@@ -1548,12 +1604,20 @@ class SVGScenario(SVGChecks, VerboseExtension):
             top = layers[i+1].interface if i < len(layers)-1 else np.zeros(Nx)
             axs.fill_between(x/1000, (-layer.interface + sa)/1000, (-top + sa)/1000, color=layer.color, lw=0)
 
+        for a, b, _ in self.refine_x:      #refined zones: whole columns and rows of elements
+            axs.axvspan(a/1000, b/1000, color='k', alpha=0.1, lw=0)
+            for e in (a, b): axs.axvline(e/1000, color='k', ls='--', lw=1)
+        for a, b, _ in self.refine_z:
+            axs.axhspan((-b + sa)/1000, (-a + sa)/1000, color='k', alpha=0.1, lw=0)
+            for e in (a, b): axs.axhline((-e + sa)/1000, color='k', ls='--', lw=1)
         axs.set_xlim(0, Lx/1000)
         axs.set_xticks([])
         axs.set_yticks([])
         axs.set_ylim(ylimplot)
-        axs.set_xlabel(f"Distance = {Lx/1000:.0f} km\nResolution = {dx/1000:.0f} km", fontsize=16)
-        axs.set_ylabel(f"Depth = {Lz/1000:.0f} km\nResolution = {dz/1000:.0f} km", fontsize=16)
+        res = lambda zones, coarse, d: (f"{min(h for _, _, h in zones)/1000:g} to {coarse/1000:g} km (shaded: refined)" if(zones)
+                                        else f"{d/1000:.0f} km")
+        axs.set_xlabel(f"Distance = {Lx/1000:.0f} km\nResolution = {res(self.refine_x, self.coarse_dx, dx)}", fontsize=16)
+        axs.set_ylabel(f"Depth = {Lz/1000:.0f} km\nResolution = {res(self.refine_z, self.coarse_dz, dz)}", fontsize=16)
 
         #legend: one entry per label, from top to bottom; thickness h:
         #   bodies (units that do not reach both sides of the domain, e.g. a basin): maximum thickness (depocentre)

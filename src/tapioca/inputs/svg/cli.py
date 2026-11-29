@@ -35,6 +35,10 @@ def main(argv=None):
     parser.add_argument('-o', '--output-dir', default='.', help='folder of the input files (default: current folder)')
     parser.add_argument('--dx', type=float, help='horizontal resolution [km] (default: from the setup shape of the SVG)')
     parser.add_argument('--dz', type=float, help='vertical resolution [km] (default: from the setup shape of the SVG)')
+    parser.add_argument('--refine-x', help='refined mesh (mandyocjll): zones refined in x, "x1, x2, dx; ..." (km without unit; '
+                        'whole columns of elements are refined; default: from the setup shape)')
+    parser.add_argument('--refine-z', help='refined mesh (mandyocjll): zones refined in depth below the top of the domain, '
+                        '"d1, d2, dz; ..." (km without unit; whole rows of elements)')
     parser.add_argument('--regime', choices=REGIMES, help='kinematic regime of the numerical experiment (default: from the SVG, or rifting)')
     parser.add_argument('--velocity', type=float, help='velocity at the boundary [cm/yr] (default: from the SVG, or 1 cm/yr)')
     parser.add_argument('--moving-boundary', choices=['left', 'right', 'symmetric'], help='boundary that moves; symmetric: both, with velocity/2 (default: from the SVG, or right)')
@@ -131,7 +135,7 @@ def main(argv=None):
                                preset_initial_temperature=args.preset_initial_temperature,
                                preset_temperature_mode=args.preset_temperature_mode, preset_time=args.preset_time,
                                custom_veloc_field=args.custom_veloc_field,
-                               custom_temp_field=args.custom_temp_field, code=args.code,
+                               custom_temp_field=args.custom_temp_field, code=args.code, refine_x=args.refine_x, refine_z=args.refine_z,
                                temperature_solver=args.temperature_solver, water_layer=args.water_layer,
                                magmatic_layer=args.magmatic_layer,
                                sp_surface_processes=args.sp_surface_processes, sp_mode=args.sp_mode, sp_format=args.sp_format,

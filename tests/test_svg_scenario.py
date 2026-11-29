@@ -930,6 +930,12 @@ def test_no_sedimentation_without_surface_processes(tmp_path):
     assert plain.sediment_layers == [] and "sp_mode" not in plain.parameters()
 
 
+def test_sp_mode_of_the_svg_is_dropped_without_surface_processes():
+    """sp_surface_processes = False with the sp_mode of the SVG: sp_mode is not written (mandyocjll stops at it)."""
+    scenario = build_scenario("rifting_sedimentation", sp_surface_processes=False)
+    assert scenario.sp_mode == "none" and "sp_mode" not in scenario.parameters()
+
+
 @pytest.mark.parametrize("settings, message", [
     ({"sp_mode": "none"}, "needs sp_mode"),
     ({"sediment_layer": "basin"}, "no unit labelled 'basin'"),

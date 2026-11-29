@@ -744,7 +744,9 @@ class SVGScenario(SVGChecks, VerboseExtension):
         if(self.sp_surface_processes and self.sp_mode == 'none'):
             self._fail(f"sp_surface_processes = True needs sp_mode ({', '.join(SP_MODES[1:])}).")
         if(not self.sp_surface_processes and self.sp_mode != 'none'):
-            self._warn(f"sp_mode = {self.sp_mode} is not used with sp_surface_processes = False.")
+            #not written to param.txt: mandyocjll stops at a sp_mode with sp_surface_processes = False
+            self._warn(f"sp_mode = {self.sp_mode} is not used with sp_surface_processes = False (sp_mode = none).")
+            self.sp_mode = 'none'
         #format of the files of the surface processes (default ggciag): SP_vc (SP_vc.txt, the Mandyoc of the sedimentation of
         #Theunissen, mandyoc_tests) or ggciag (sediment_layers.txt and sedimentation_rate.txt, the Mandyoc of ggciag)
         self.sp_format = self._check_choice('sp_format', setting('sp_format', 'ggciag'), SP_FORMATS)

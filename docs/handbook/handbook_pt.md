@@ -279,7 +279,7 @@ tapioca-svg-from-state caminho/do/cenario -o estado_final.svg
 tapioca-svg estado_final.svg -o entradas
 ```
 
-O SVG pode ser editado no Inkscape antes de gerar o cenário novo (por exemplo, para trocar o regime ou acrescentar uma unidade). A deformação acumulada e a fusão do estado não são mantidas.
+O SVG pode ser editado no Inkscape antes de gerar o cenário novo (por exemplo, para trocar o regime ou acrescentar uma unidade). A deformação acumulada e a fusão do estado não são mantidas. Para continuar a mesma simulação, com todas as partículas, use os checkpoints do mandyocjll (Tutorial 5).
 
 ![SVG gerado pelo `tapioca-svg-from-state` a partir do estado final (20 Myr) do rift do tutorial do mandyocjll.](figures/svg_final_state.png)
 
@@ -292,6 +292,144 @@ tapioca-svg-interfaces cenario.svg -o interfaces.txt --plot camadas.png
 ```
 
 gera apenas o `interfaces.txt` e uma figura das camadas, útil para conferir um desenho.
+
+# Tutoriais passo a passo
+
+Os tutoriais abaixo vão do desenho à simulação. Os comandos foram rodados com os exemplos do repositório; troque os nomes pelos do seu cenário.
+
+## Tutorial 1: desenhar um rift do zero no Inkscape
+
+O ponto de partida mais fácil é copiar `examples/svg_scenarios/rifting/rifting.svg` e editá-lo. Para começar do zero (Inkscape 1.x):
+
+1. **Documento novo** (*Arquivo > Novo*). O tamanho da página não importa: o domínio é definido pela forma `setup`, e o desenho não precisa estar em escala.
+2. **Camadas.** Abra *Camadas e objetos* (Ctrl+Shift+L) e crie duas camadas: `domain` (para o `setup`) e `lithologies` (para as unidades de rocha). Os nomes das camadas são só organização.
+3. **O domínio.** Na camada `domain`, desenhe um retângulo sem preenchimento do tamanho do modelo. Em *Objeto > Propriedades do objeto* (Ctrl+Shift+O), escreva o rótulo `setup`, o título `Model setup` e, na descrição, uma configuração por linha; clique em *Definir*:
+
+```
+Lx = 1600 km
+Lz = 300 km
+dx = 2 km
+dz = 2 km
+regime = rifting
+velocity = 1 cm/yr
+moving_boundary = right
+time_max = 40 Myr
+code = mandyocjll
+```
+
+4. **As unidades, de baixo para cima.** Na camada `lithologies`, desenhe um retângulo que cubra todo o `setup`, com o rótulo `asthenosphere` e, na descrição, o material de referência e as propriedades (a primeira linha é o material):
+
+```
+wet olivine
+C = 1.0
+rho = 3378.0
+H = 0.0
+```
+
+   Depois, por cima, um retângulo para cada camada, de lado a lado: `lithospheric_mantle` (`dry olivine`), `lower_crust` e `upper_crust` (`wet quartz`), cada um com `C`, `rho`, `H` e, se quiser fixar a espessura, `h = 35 km`. A cor de preenchimento de cada forma é a cor das figuras.
+5. **O ar.** No topo, um retângulo com o rótulo `air` e a descrição `air`, `C = 1.0`, `rho = 1.0`, `H = 0.0` e `h = 40 km`.
+6. **A semente fraca.** Um retângulo ou uma elipse pequena no manto, com o rótulo `weak_seed` (`wet quartz`, `C = 0.1`): ela recebe deformação inicial 1 e localiza o rift.
+7. **Salvar** como *SVG do Inkscape* (por exemplo `meu_rift.svg`).
+8. **Conferir com uma malha grossa,** que roda em segundos:
+
+```bash
+tapioca-svg meu_rift.svg -o teste --dx 10 --dz 10 --no-scripts --no-zip
+```
+
+   Abra `teste/numerical_setup.png` (camadas, semente, perfis de temperatura e de resistência) e `teste/initial_temperature.png`, e leia os avisos do terminal: frestas entre formas e camadas finas demais aparecem ali. Corrija o desenho e repita.
+9. **Gerar o cenário final** com a resolução do `setup` e o script do sistema onde vai rodar (abaixo, Tutorial 2).
+
+## Tutorial 2: rodar com o mandyocjll, no Mac ou no Hypatia
+
+1. No `setup`, `code = mandyocjll` (ou `--code mandyocjll` na linha de comando).
+2. Gere o cenário com o script do sistema:
+
+```bash
+tapioca-svg meu_rift.svg -o meu_rift --system mac --ncores 4                  # Mac
+tapioca-svg meu_rift.svg -o meu_rift --system hypatia --ncores 40 \
+    --mail-user nome@usp.br                                                     # Hypatia
+```
+
+   Se o cenário usa camadas com deformação inicial pela linha de comando, passe as opções com `--mandyoc-options="-seed 0,2 -strain_seed 0.0,1.0"` (com `weak_seed` no desenho, não é preciso).
+3. Rode: `bash run_mac.sh` no Mac, ou, no Hypatia, copie a pasta para o `/scratch` e `sbatch run_hypatia.sh`. O script do Hypatia pede `--ncores` processos (48 por padrão), a QOS `qos_mid_cpu_long` e 5 dias (`HYPATIA` em `tapioca/inputs/svg/_variables.py`); edite as linhas `#SBATCH` do script para mudar.
+4. O script cria os `.nc` a partir dos `.zarr`, os snapshots e o vídeo (scripts do `post_processing`) e compacta o cenário. As saídas zarr podem ser lidas durante a rodada (`xr.open_zarr("temperature.zarr")`).
+
+## Tutorial 3: malha refinada (mandyocjll)
+
+A malha do mandyocjll pode ter elementos menores numa faixa em x e numa faixa de profundidade. A malha continua estruturada: a faixa em x refina a coluna inteira de elementos e a faixa de profundidade, a linha inteira. Por isso o refinamento é uma configuração do `setup` e não uma forma desenhada.
+
+1. No `setup`, além de `code = mandyocjll`, escreva as zonas (início, fim, espaçamento; km sem unidade; várias zonas separadas por `;`):
+
+```
+dx = 10 km
+dz = 10 km
+refine_x = 550 km, 850 km, 2.5 km
+refine_z = 0 km, 120 km, 2.5 km
+```
+
+   `refine_z` é a profundidade abaixo do topo do domínio, com o ar incluído (com 40 km de ar, `0 km, 120 km` refina até 80 km abaixo da superfície). Fora das zonas, o espaçamento é `dx` e `dz`, crescendo 10% por elemento na transição.
+2. Gere o cenário, por exemplo com o exemplo `rifting` e as zonas pela linha de comando:
+
+```bash
+tapioca-svg rifting.svg -o rifting_refinado --dx 10 --dz 10 --code mandyocjll \
+    --refine-x "550, 850, 2.5" --refine-z "0, 120, 2.5"
+```
+
+![O exemplo `rifting` com `refine_x = 550, 850, 2.5` e `refine_z = 0, 120, 2.5`: as zonas refinadas aparecem sombreadas, com bordas tracejadas; a resolução vai de 2,5 a 10 km.](figures/setup_rifting_refined.png)
+
+3. Confira: o `numerical_setup.png` mostra as zonas sombreadas, com as bordas tracejadas; o `infos_*.txt` dá o número de nós (aqui 264 × 73, contra 161 × 31 da malha uniforme de 10 km e 641 × 121 de uma malha uniforme de 2,5 km); a pasta tem `x_nodes.txt`, `z_nodes.txt` e `mesh_from_ascii = True` no `param.txt`.
+4. Rode como no Tutorial 2.
+5. Nas saídas, `x` e `z` são as coordenadas dos nós, que não são igualmente espaçadas. Use `pcolormesh` em vez de `imshow`:
+
+```python
+import xarray as xr, matplotlib.pyplot as plt
+T = xr.open_zarr("temperature.zarr").temperature.isel(time=-1)
+plt.pcolormesh(T.x / 1e3, T.z / 1e3, T, shading="auto")
+```
+
+   Os snapshots e o vídeo do `post_processing` ainda usam `imshow` e saem distorcidos numa malha refinada; os `.nc` e os dados estão corretos.
+
+## Tutorial 4: erosão e sedimentação com a FastScape (mandyocjll)
+
+1. Parta de um cenário com sedimentos, por exemplo `examples/svg_scenarios/rifting_sedimentation`, que já tem a unidade dos sedimentos (`sediment_layer`).
+2. No `setup`, ligue os processos de superfície no modo `fastscape`, com os parâmetros da FastScape (unidades da FastScape: m e anos, sem unidade no texto):
+
+```
+code = mandyocjll
+sp_surface_processes = True
+sp_mode = fastscape
+fastscape_kf = 1e-5
+fastscape_kd = 1e-2
+fastscape_strip_width = 20000
+fastscape_marine = True
+```
+
+   `fastscape_kf` é a erodibilidade dos rios, `fastscape_kd` a difusividade das encostas, `fastscape_strip_width` a largura do rio que o perfil 2D representa (a área de drenagem é o comprimento a montante vezes essa largura) e `fastscape_marine` liga a deposição marinha. A lista completa está em `docs/parameters.md` do mandyocjll.
+3. Gere e rode como nos Tutoriais 1 e 2. Os sedimentos depositados vão para as camadas de `sediment_layer`, e a superfície fica em `surface.zarr`.
+
+## Tutorial 5: checkpoints e restart (mandyocjll)
+
+Uma rodada longa pode parar pelo limite de tempo do SLURM ou por uma falha do nó. Com checkpoints, ela continua de onde parou.
+
+1. No `setup`, peça um checkpoint a cada intervalo de tempo (em anos) e quantos guardar:
+
+```
+snapshot_interval = 1000000
+snapshot_files = 2
+```
+
+   A cada 1 Myr o mandyocjll grava uma pasta `checkpoint_<passo>` na pasta do cenário, com as partículas, os campos, a superfície e o estado da rodada (cerca de 40 bytes por partícula), e guarda só as duas últimas.
+2. Se a rodada parar, edite a linha `MANDYOC_OPTIONS=` do `run_hypatia.sh` (ou do `run_mac.sh`), acrescentando `-restart last`, e submeta de novo:
+
+```bash
+MANDYOC_OPTIONS="-restart last"            # no run_hypatia.sh
+mv FD.out FD_1.out                         # o script reescreve o FD.out
+sbatch run_hypatia.sh
+```
+
+   A rodada continua no passo seguinte ao checkpoint e acrescenta as saídas aos `.zarr` que já existem. Pode-se mudar `time_max`, `step_max` e `step_print` no `param.txt` antes, e usar outro número de núcleos.
+3. `tapioca-svg-from-state` (abaixo, na seção de recomeçar do estado final) é outra coisa: ele cria um cenário novo a partir do estado final, sem a deformação acumulada e a fusão; o restart continua a mesma simulação.
+
 
 # Como o tapioca-svg funciona
 
@@ -402,7 +540,7 @@ Cada processo MPI usa uma thread de OpenMP (`OMP_NUM_THREADS=1`), porque com o P
 
 `--no-post-processing` escreve o script sem essas etapas.
 
-**Com o mandyocjll.** `code = mandyocjll` no `setup` (ou `--code mandyocjll`) faz o script chamar o mandyocjll, com as mesmas entradas. As saídas já são zarr, convertidas em `.nc` pelo `tools/zarr2nc.py` do mandyocjll. No Hypatia, o lançamento é `mpirun -n N --map-by :OVERSUBSCRIBE mandyocjll`. O tapIOca avisa quando o cenário usa uma opção que o mandyocjll não tem (hoje, só o RK4).
+**Com o mandyocjll.** `code = mandyocjll` no `setup` (ou `--code mandyocjll`) faz o script chamar o mandyocjll, com as mesmas entradas. As saídas já são zarr, convertidas em `.nc` pelo `tools/zarr2nc.py` do mandyocjll. No Hypatia, o lançamento é `mpirun -n N --map-by :OVERSUBSCRIBE mandyocjll`. O tapIOca avisa quando o cenário usa uma opção que o mandyocjll não tem (hoje, nenhuma: o RK4 também existe no mandyocjll).
 
 # Pós-processamento
 
@@ -506,6 +644,7 @@ python docs/handbook/build_handbook.py handbook_en.md
 
 - O `mandyocPlotter` ainda está em construção.
 - Os cenários SVG são 2D.
+- Os snapshots e o vídeo do `post_processing` usam `imshow` e saem distorcidos numa malha refinada (Tutorial 3); os dados estão corretos.
 - O `set_params` não preenche os padrões do Mandyoc e recomeça os parâmetros a cada chamada (veja o capítulo 7).
 - `tau_J2` tem unidade de tensão ao quadrado, mas o atributo diz MPa.
 - A documentação de referência (Sphinx) ainda não cobre todas as funções.

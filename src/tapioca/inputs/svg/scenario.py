@@ -1290,7 +1290,6 @@ class SVGScenario(SVGChecks, VerboseExtension):
         '''Options of param.txt (dict) that mandyocjll does not have and that stop its run.'''
         on = lambda key: str(params.get(key, False)).lower() in ('true', 'on')
         found = [key for key in MANDYOCJLL_UNSUPPORTED if on(key)]
-        found += ['RK4'] if(str(params.get('RK4', 'Euler')) != 'Euler') else []
         return found
 
     def write_all(self, output_dir='.', plots=True, copy_svg=True, scripts=True, system=None, ncores=None,

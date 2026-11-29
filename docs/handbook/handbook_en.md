@@ -278,7 +278,7 @@ tapioca-svg-from-state path/to/scenario -o final_state.svg
 tapioca-svg final_state.svg -o inputs
 ```
 
-The SVG can be edited in Inkscape before building the new scenario (e.g. to change the regime or add a unit). The accumulated strain and the melt of the state are not kept.
+The SVG can be edited in Inkscape before building the new scenario (e.g. to change the regime or add a unit). The accumulated strain and the melt of the state are not kept. To continue the same simulation, with all its particles, use the checkpoints of mandyocjll (Tutorial 5).
 
 ![SVG written by `tapioca-svg-from-state` from the final state (20 Myr) of the rift of the tutorial of mandyocjll.](figures/svg_final_state.png)
 
@@ -291,6 +291,144 @@ tapioca-svg-interfaces scenario.svg -o interfaces.txt --plot layers.png
 ```
 
 writes only `interfaces.txt` and a figure of the layers, useful to check a drawing.
+
+# Step-by-step tutorials
+
+The tutorials below go from the drawing to the run. The commands were run with the examples of the repository; replace the names with those of your scenario.
+
+## Tutorial 1: drawing a rift from scratch in Inkscape
+
+The easiest start is to copy `examples/svg_scenarios/rifting/rifting.svg` and edit it. To start from scratch (Inkscape 1.x):
+
+1. **New document** (*File > New*). The size of the page does not matter: the domain is given by the `setup` shape, and the drawing does not need to be at scale.
+2. **Layers.** Open *Layers and Objects* (Ctrl+Shift+L) and create two layers: `domain` (for the `setup`) and `lithologies` (for the rock units). The names of the layers are only organization.
+3. **The domain.** In the layer `domain`, draw a rectangle without fill with the size of the model. In *Object > Object Properties* (Ctrl+Shift+O), write the label `setup`, the title `Model setup` and, in the description, one setting per line; click *Set*:
+
+```
+Lx = 1600 km
+Lz = 300 km
+dx = 2 km
+dz = 2 km
+regime = rifting
+velocity = 1 cm/yr
+moving_boundary = right
+time_max = 40 Myr
+code = mandyocjll
+```
+
+4. **The units, from the bottom up.** In the layer `lithologies`, draw a rectangle covering the whole `setup`, with the label `asthenosphere` and, in the description, the reference material and the properties (the first line is the material):
+
+```
+wet olivine
+C = 1.0
+rho = 3378.0
+H = 0.0
+```
+
+   Then, above it, one rectangle for each layer, from side to side: `lithospheric_mantle` (`dry olivine`), `lower_crust` and `upper_crust` (`wet quartz`), each with `C`, `rho`, `H` and, to set the thickness, `h = 35 km`. The fill colour of each shape is its colour in the figures.
+5. **The air.** At the top, a rectangle with the label `air` and the description `air`, `C = 1.0`, `rho = 1.0`, `H = 0.0` and `h = 40 km`.
+6. **The weak seed.** A small rectangle or ellipse in the mantle, with the label `weak_seed` (`wet quartz`, `C = 0.1`): it gets an initial strain of 1 and localizes the rift.
+7. **Save** as *Inkscape SVG* (e.g. `my_rift.svg`).
+8. **Check with a coarse mesh,** which takes seconds:
+
+```bash
+tapioca-svg my_rift.svg -o test --dx 10 --dz 10 --no-scripts --no-zip
+```
+
+   Open `test/numerical_setup.png` (layers, seed, temperature and strength profiles) and `test/initial_temperature.png`, and read the warnings in the terminal: gaps between shapes and layers that are too thin are reported there. Fix the drawing and repeat.
+9. **Build the final scenario** with the resolution of the `setup` and the script of the system where it will run (Tutorial 2).
+
+## Tutorial 2: running with mandyocjll, on a Mac or on Hypatia
+
+1. In the `setup`, `code = mandyocjll` (or `--code mandyocjll` on the command line).
+2. Build the scenario with the script of the system:
+
+```bash
+tapioca-svg my_rift.svg -o my_rift --system mac --ncores 4                    # Mac
+tapioca-svg my_rift.svg -o my_rift --system hypatia --ncores 40 \
+    --mail-user name@usp.br                                                     # Hypatia
+```
+
+   If the scenario gives the initial strain of layers on the command line, pass the options with `--mandyoc-options="-seed 0,2 -strain_seed 0.0,1.0"` (with a `weak_seed` in the drawing, this is not needed).
+3. Run: `bash run_mac.sh` on the Mac or, on Hypatia, copy the folder to `/scratch` and `sbatch run_hypatia.sh`. The script of Hypatia asks for `--ncores` processes (48 by default), the QOS `qos_mid_cpu_long` and 5 days (`HYPATIA` in `tapioca/inputs/svg/_variables.py`); edit the `#SBATCH` lines of the script to change them.
+4. The script creates the `.nc` files from the `.zarr` stores, the snapshots and the video (scripts of `post_processing`) and zips the scenario. The zarr outputs can be read while the run goes on (`xr.open_zarr("temperature.zarr")`).
+
+## Tutorial 3: refined mesh (mandyocjll)
+
+The mesh of mandyocjll can have smaller elements in a band in x and in a band of depth. The mesh stays structured: the band in x refines the whole column of elements and the band of depth the whole row. That is why the refinement is a setting of the `setup` and not a drawn shape.
+
+1. In the `setup`, besides `code = mandyocjll`, write the zones (start, end, spacing; km without unit; several zones separated by `;`):
+
+```
+dx = 10 km
+dz = 10 km
+refine_x = 550 km, 850 km, 2.5 km
+refine_z = 0 km, 120 km, 2.5 km
+```
+
+   `refine_z` is the depth below the top of the domain, the air included (with 40 km of air, `0 km, 120 km` refines down to 80 km below the surface). Outside the zones the spacing is `dx` and `dz`, growing by 10% per element in the transition.
+2. Build the scenario, e.g. with the example `rifting` and the zones on the command line:
+
+```bash
+tapioca-svg rifting.svg -o rifting_refined --dx 10 --dz 10 --code mandyocjll \
+    --refine-x "550, 850, 2.5" --refine-z "0, 120, 2.5"
+```
+
+![The example `rifting` with `refine_x = 550, 850, 2.5` and `refine_z = 0, 120, 2.5`: the refined zones are shaded, with dashed borders; the resolution goes from 2.5 to 10 km.](figures/setup_rifting_refined.png)
+
+3. Check: `numerical_setup.png` shows the zones shaded, with dashed borders; `infos_*.txt` gives the number of nodes (here 264 × 73, against 161 × 31 for the uniform mesh of 10 km and 641 × 121 for a uniform mesh of 2.5 km); the folder has `x_nodes.txt`, `z_nodes.txt` and `mesh_from_ascii = True` in `param.txt`.
+4. Run as in Tutorial 2.
+5. In the outputs, `x` and `z` are the coordinates of the nodes, which are not equally spaced. Use `pcolormesh` instead of `imshow`:
+
+```python
+import xarray as xr, matplotlib.pyplot as plt
+T = xr.open_zarr("temperature.zarr").temperature.isel(time=-1)
+plt.pcolormesh(T.x / 1e3, T.z / 1e3, T, shading="auto")
+```
+
+   The snapshots and the video of `post_processing` still use `imshow` and are distorted on a refined mesh; the `.nc` files and the data are correct.
+
+## Tutorial 4: erosion and sedimentation with FastScape (mandyocjll)
+
+1. Start from a scenario with sediments, e.g. `examples/svg_scenarios/rifting_sedimentation`, which already has the unit of the sediments (`sediment_layer`).
+2. In the `setup`, switch on the surface processes with the mode `fastscape` and the parameters of FastScape (units of FastScape: m and years, without unit in the text):
+
+```
+code = mandyocjll
+sp_surface_processes = True
+sp_mode = fastscape
+fastscape_kf = 1e-5
+fastscape_kd = 1e-2
+fastscape_strip_width = 20000
+fastscape_marine = True
+```
+
+   `fastscape_kf` is the erodibility of the rivers, `fastscape_kd` the diffusivity of the hillslopes, `fastscape_strip_width` the width of the river that the 2D profile represents (the drainage area is the length upstream times this width) and `fastscape_marine` switches on the marine deposition. The full list is in `docs/parameters.md` of mandyocjll.
+3. Build and run as in Tutorials 1 and 2. The deposited sediments go to the layers of `sediment_layer`, and the surface is in `surface.zarr`.
+
+## Tutorial 5: checkpoints and restart (mandyocjll)
+
+A long run may stop at the time limit of SLURM or at a failure of the node. With checkpoints, it continues where it stopped.
+
+1. In the `setup`, ask for a checkpoint at each interval of time (in years) and how many to keep:
+
+```
+snapshot_interval = 1000000
+snapshot_files = 2
+```
+
+   Every 1 Myr mandyocjll writes a folder `checkpoint_<step>` in the folder of the scenario, with the particles, the fields, the surface and the state of the run (about 40 bytes per particle), and keeps only the last two.
+2. If the run stops, edit the line `MANDYOC_OPTIONS=` of `run_hypatia.sh` (or of `run_mac.sh`), adding `-restart last`, and submit again:
+
+```bash
+MANDYOC_OPTIONS="-restart last"            # in run_hypatia.sh
+mv FD.out FD_1.out                         # the script writes FD.out again
+sbatch run_hypatia.sh
+```
+
+   The run continues at the step after the checkpoint and appends to the `.zarr` stores that already exist. `time_max`, `step_max` and `step_print` may be changed in `param.txt` before, and another number of cores may be used.
+3. `tapioca-svg-from-state` (in the section on restarting from the final state) is another thing: it creates a new scenario from the final state, without the accumulated strain and the melt; the restart continues the same simulation.
+
 
 # How tapioca-svg works
 
@@ -401,7 +539,7 @@ Each MPI process uses one OpenMP thread (`OMP_NUM_THREADS=1`), since with the PE
 
 `--no-post-processing` writes the script without these steps.
 
-**With mandyocjll.** `code = mandyocjll` in the `setup` (or `--code mandyocjll`) makes the script call mandyocjll, with the same inputs. Its outputs are already zarr stores, converted to `.nc` by the `tools/zarr2nc.py` of mandyocjll. On Hypatia, the launch is `mpirun -n N --map-by :OVERSUBSCRIBE mandyocjll`. tapIOca warns when the scenario uses an option that mandyocjll does not have (today, only RK4).
+**With mandyocjll.** `code = mandyocjll` in the `setup` (or `--code mandyocjll`) makes the script call mandyocjll, with the same inputs. Its outputs are already zarr stores, converted to `.nc` by the `tools/zarr2nc.py` of mandyocjll. On Hypatia, the launch is `mpirun -n N --map-by :OVERSUBSCRIBE mandyocjll`. tapIOca warns when the scenario uses an option that mandyocjll does not have (today, none: RK4 also runs in mandyocjll).
 
 # Post-processing
 
@@ -503,6 +641,7 @@ python docs/handbook/build_handbook.py handbook_pt.md
 
 # Limitations and open items
 
+- The snapshots and the video of `post_processing` use `imshow` and are distorted on a refined mesh (Tutorial 3); the data are correct.
 - `mandyocPlotter` is still under construction.
 - The SVG scenarios are 2D.
 - `set_params` does not fill in the defaults of Mandyoc and starts the parameters again at each call (see chapter 7).

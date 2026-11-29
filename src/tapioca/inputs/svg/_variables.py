@@ -20,7 +20,7 @@ SYSTEMS:list = ['linux', 'mac', 'hypatia']
 CODES:list = ['mandyoc', 'mandyocjll']
 """list: Codes of the run scripts: Mandyoc (C++) or mandyocjll (its port to Julia, zarr outputs)."""
 MANDYOCJLL_UNSUPPORTED:tuple = ()
-"""tuple: Switches of param.txt that stop mandyocjll when they are on (with RK4, basal_heat and 3D)."""
+"""tuple: Switches of param.txt that stop mandyocjll when they are on (none today)."""
 
 SP_MODES:list = ['none', 'diffusion', 'sedimentation_only', 'sedimentation_rate_limited', 'theunissen_sedimentation', 'fastscape']
 """list: Modes of surface processes of Mandyoc (sp_mode of param.txt); fastscape (erosion and sedimentation with

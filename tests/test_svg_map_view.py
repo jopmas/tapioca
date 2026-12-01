@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from tapioca.inputs.svg import (SVGInputError, SVGScenario, read_setup, read_units, has_map_view, layers3d_from_svg,
-                                write_interfaces_3d, plot_setup_3d)
+                                write_interfaces_3d, plot_setup_3d, plot_map_view)
 
 from conftest import EXAMPLES, quiet
 
@@ -101,8 +101,15 @@ def test_write_interfaces_3d(tmp_path):
 
 
 def test_plot_setup_3d(tmp_path):
+    '''3D block and the numerical setup of the cross-section at y = 0 (SVGScenario with section=True).'''
     model = _model(Nx=41, Ny=16)
-    fname = plot_setup_3d(model, tmp_path / "numerical_setup.png")
+    with quiet():
+        scenario = SVGScenario(OFFSET_SEEDS, section=True, dx=40, dz=10, verbose=False)
+        fname = plot_setup_3d(model, tmp_path / "numerical_setup.png", scenario=scenario)
+    assert Path(fname).stat().st_size > 0
+    fname = plot_setup_3d(model, tmp_path / "layers_only.png", scenario=False)
+    assert Path(fname).stat().st_size > 0
+    fname = plot_map_view(model, tmp_path / "map_view.png")
     assert Path(fname).stat().st_size > 0
 
 
@@ -161,3 +168,11 @@ def test_scenario_refuses_3d():
     with pytest.raises(SVGInputError, match="3D scenario"):
         with quiet():
             SVGScenario(OFFSET_SEEDS)
+
+
+def test_scenario_of_the_section():
+    '''section=True: the cross-section at y = 0 as a 2D scenario, without the map view.'''
+    with quiet():
+        scenario = SVGScenario(OFFSET_SEEDS, section=True, verbose=False)
+    labels = [layer.layer_label for layer in scenario.layers]
+    assert labels.count("weak_seed") == 1 and "plan" not in labels

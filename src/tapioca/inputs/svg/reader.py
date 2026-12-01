@@ -1099,7 +1099,7 @@ def _main():
 
     min_thickness = args.min_thickness * 1.0e3 if args.min_thickness is not None else None
     sampling = args.sampling * 1.0e3 if args.sampling else setup.get("sampling", SAMPLING)
-    from .map_view import has_map_view, layers3d_from_svg, write_interfaces_3d, plot_setup_3d
+    from .map_view import has_map_view, layers3d_from_svg, write_interfaces_3d, plot_setup_3d, plot_map_view
     if has_map_view(args.svg):  # 3D scenario: cross-section and map view
         if args.setup_id:
             raise SVGInputError("--setup-id is not supported in 3D scenarios: use the shape labelled 'setup'.")
@@ -1108,8 +1108,14 @@ def _main():
         write_interfaces_3d(model, args.output)
         print(f"Wrote {args.output} (3D: {model.Nx} x {model.Ny} nodes)")
         if args.plot:
-            plot_setup_3d(model, args.plot)
-            print(f"Wrote {args.plot}")
+            root, ext = os.path.splitext(args.plot)
+            try:
+                plot_setup_3d(model, args.plot)
+            except SVGInputError as err:  # no experiment in the setup shape: the layers of the cross-section only
+                print(f"Warning: the cross-section was drawn without temperature and velocity ({err})")
+                plot_setup_3d(model, args.plot, scenario=False)
+            plot_map_view(model, f"{root}_map{ext or '.png'}")
+            print(f"Wrote {args.plot} and {root}_map{ext or '.png'}")
         return
 
     layers = layers_from_svg(args.svg, Lx, Lz, Nx, dz=sampling, setup_id=args.setup_id, min_thickness=min_thickness)

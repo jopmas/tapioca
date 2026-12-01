@@ -231,8 +231,9 @@ flowchart LR
 ## 5. 3D scenarios: the map view (proposal)
 
 > **Status: interfaces only.** `tapioca.inputs.svg.map_view` reads the map view and writes the `interfaces.txt` of a
-> 3D scenario and its numerical setup figure (`tapioca-svg-interfaces`). `SVGScenario` (`tapioca-svg`) still builds
-> only 2D scenarios and refuses a 3D SVG: the 3D temperature, velocity and `param.txt` need the generic builders.
+> 3D scenario and its numerical setup figures (`tapioca-svg-interfaces`). `SVGScenario` (`tapioca-svg`) still builds
+> only 2D scenarios and refuses a 3D SVG, unless `section=True` (its cross-section at y = 0): the 3D temperature,
+> velocity and `param.txt` need the generic builders.
 > Example: `examples/svg_scenarios_3d/rifting_offset_seeds/rifting_offset_seeds.svg`.
 
 A 3D scenario is drawn as a 2D scenario plus, when needed, a **map view** of the domain. Without the map view, the
@@ -346,14 +347,18 @@ flowchart TD
 
 ### Numerical setup figure
 
-`plot_setup_3d` draws (a) the map view with the footprints in the colour of their body, each with the depth of its
-top below the surface and where that depth comes from (the map or the cross-section), and dashed lines at the
-cross-sections drawn below it: (b) y = 0, the cross-section drawn in the SVG, and (c, d) y = Ly / 2 and y = Ly
-(`sections` chooses other y). The cross-sections are drawn from the unit of each point, so layers of zero thickness
-do not leave lines.
+`plot_setup_3d` puts side by side (a) the 3D domain, with the layers on its faces (the face at y = 0, outlined in
+blue, is the cross-section drawn in the SVG), the bodies of the map view as prisms and the depth of each one below
+the surface, and (b) the numerical setup of the cross-section at y = 0, as in a 2D scenario
+(`SVGScenario.plot_setup`: layers and their properties, weak seed, temperature and yield strength profiles,
+friction angle and velocity boundary conditions). (b) comes from `SVGScenario(svg, section=True)`, the cross-section
+as drawn, without the map view; without the settings of the experiment it shows only the layers.
+`plot_map_view` draws the map view with the footprints and cross-sections at y = 0, Ly / 2 and Ly (`sections`
+chooses other y), from the unit of each point, so layers of zero thickness do not leave lines.
 
 ```bash
 tapioca-svg-interfaces rifting_offset_seeds.svg -o interfaces.txt --plot numerical_setup.png
+# numerical_setup.png (3D block and cross-section) and numerical_setup_map.png (map view and cross-sections)
 ```
 
 ### Alternative not chosen: mask

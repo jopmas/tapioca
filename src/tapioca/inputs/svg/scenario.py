@@ -147,6 +147,10 @@ class SVGScenario(SVGChecks, VerboseExtension):
         SVG file with the scenario.
     dx, dz : float, optional
         Horizontal and vertical resolution [km] (default: from the SVG).
+    section : bool, optional
+        A 3D scenario (Ly or a layer 'map', see map_view) raises SVGInputError, unless section=True: then the
+        scenario is its cross-section at y = 0, as drawn, without the map view (used by map_view.plot_setup_3d).
+        Default: False.
 
     Settings of the numerical experiment (keyword arguments, see reader.EXPERIMENT_KEYS); each one overrides the
     setting of the setup shape of the SVG. Numbers may be given with units, as in the SVG (e.g. '1 cm/yr'):
@@ -275,16 +279,19 @@ class SVGScenario(SVGChecks, VerboseExtension):
     profile_colors = ['tab:orange', 'tab:purple', 'tab:green', 'tab:blue', 'r', 'k'] #the thickest lithosphere is the last one
 
     def __init__(self, svg_file, dx=None, dz=None, asthenosphere_label='asthenosphere', seed_label='weak_seed',
-                 sampling=None, min_thickness=None, verbose=True, **settings):
+                 sampling=None, min_thickness=None, verbose=True, section=False, **settings):
 
         self.verbose = verbose
         self.svg_file = self._check_file('SVG file', svg_file)
         self._check_keys('setting', settings, EXPERIMENT_KEYS)
         setup = self._check_setup(read_setup(svg_file), svg_file, SETUP_LABEL)
-        if 'Ly' in setup or has_map_view(svg_file):
+        #3D scenario (map view): only its cross-section at y = 0, as a 2D scenario, with section=True (e.g. for the
+        #numerical setup figure of map_view.plot_setup_3d)
+        if not section and ('Ly' in setup or has_map_view(svg_file)):
             raise self.error(f"{svg_file} is a 3D scenario (Ly or a layer '{MAP_LABEL}'): SVGScenario builds only 2D "
                              f"scenarios for now. Write the interfaces.txt of a 3D scenario with tapioca-svg-interfaces "
-                             f"(see tapioca.inputs.svg.map_view).")
+                             f"(see tapioca.inputs.svg.map_view), or build its cross-section at y = 0 with "
+                             f"section=True.")
         self.svg_version, self.inkscape_version = svg_versions(svg_file)
         self._check_svg_versions(svg_file, self.svg_version, self.inkscape_version, SVG_VERSION, INKSCAPE_VERSION)
 

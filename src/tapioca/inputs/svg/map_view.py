@@ -40,7 +40,7 @@ from .reader import (SVG_NS, INKSCAPE_LABEL, SHAPE_TAGS, MAP_LABEL, SAMPLING, la
                      column_runs, stack_from_columns)
 
 __all__ = ["PLAN_LABEL", "MAP_KEYS", "has_map_view", "read_map", "Layers3D", "layers3d_from_svg",
-           "write_interfaces_3d", "plot_setup_3d"]
+           "write_interfaces_3d", "plot_setup_3d", "plot_map_view"]
 
 PLAN_LABEL = "plan"  # label of the rectangle of the map view mapped to the domain in (x, y)
 MAP_KEYS = ("depth", "h")  # keys of the description of a shape of the map view
@@ -139,12 +139,15 @@ class Layers3D:
         Layers of the cross-section (2D, the cut at y = 0 as drawn).
     footprints : list of dict
         Footprints of the map view (read_map).
+    svg_file : str or None
+        SVG of the scenario.
     '''
 
-    def __init__(self, layers, x, y, Lx, Ly, Lz, section, footprints):
+    def __init__(self, layers, x, y, Lx, Ly, Lz, section, footprints, svg_file=None):
         self.layers, self.x, self.y = layers, x, y
         self.Lx, self.Ly, self.Lz = Lx, Ly, Lz
         self.section, self.footprints = section, footprints
+        self.svg_file = svg_file
 
     @property
     def Nx(self):
@@ -345,7 +348,7 @@ def layers3d_from_svg(svg_file, setup, sampling=None, min_thickness=None, verbos
             print(f"  {k:2d}  {layer.layer_label:25s} {layer.rheology_name:12s}")
         print(f"n_interfaces = {len(layers) - 1}   # put this in param.txt, with dimensions = 3, ny = {Ny}, "
               f"ly = {Ly:g}")
-    return Layers3D(layers, x, y, Lx, Ly, Lz, section, footprints)
+    return Layers3D(layers, x, y, Lx, Ly, Lz, section, footprints, svg_file=svg_file)
 
 
 def write_interfaces_3d(model, fname="interfaces.txt", seed_label="weak_seed"):
@@ -367,9 +370,9 @@ def write_interfaces_3d(model, fname="interfaces.txt", seed_label="weak_seed"):
     return fname
 
 
-def plot_setup_3d(model, fname="numerical_setup.png", sections=None, dz=500.0):
+def plot_map_view(model, fname="map_view.png", sections=None, dz=500.0):
     '''
-    Numerical setup of a 3D scenario:
+    Map view and cross-sections of a 3D scenario:
       (a) map view: the footprints of the bodies, in the colour of the body, with the depth of their top below the
           surface, and dashed lines at the cross-sections below;
       (b) the cross-section at y = 0 (the one drawn in the SVG) and the cross-sections at the other y of `sections`
@@ -437,3 +440,139 @@ def plot_setup_3d(model, fname="numerical_setup.png", sections=None, dz=500.0):
     fig.savefig(fname, dpi=200)
     plt.close(fig)
     return fname
+
+
+def _body_prisms(model):
+    '''
+    One prism per footprint, to draw the bodies in 3D: (label, outline of the footprint [km], depth of the top and
+    of the base [km], the means over the nodes of the footprint).
+    '''
+    prisms = []
+    for fp in model.footprints:
+        if not fp["mask"].any():
+            continue
+        idx = layer_indices(model.layers, fp["label"])
+        thick = [model.layers[k].interface - model.top(k) for k in idx]
+        present = np.any([t > 0 for t in thick], axis=0) & fp["mask"]
+        if not present.any():
+            continue
+        top = np.fmin.reduce([np.where(t > 0, model.top(k), np.nan) for k, t in zip(idx, thick)])
+        base = np.fmax.reduce([np.where(t > 0, model.layers[k].interface, np.nan) for k, t in zip(idx, thick)])
+        outline = fp["path"].to_polygons(closed_only=False)
+        if not outline:
+            continue
+        prisms.append((fp["label"], outline[0] / 1e3, np.nanmean(top[present]) / 1e3, np.nanmean(base[present]) / 1e3))
+    return prisms
+
+
+def plot_block_3d(model, ax, exaggeration=None):
+    '''
+    Draw the 3D domain on a 3D axes: the layers on its vertical faces (the face at y = 0, the cross-section drawn
+    in the SVG, outlined in blue) and the bodies of the map view as prisms. exaggeration is the vertical
+    exaggeration (default: the depth is drawn as 30% of the largest horizontal side).
+    '''
+    from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+    Lx, Ly, Lz = model.Lx / 1e3, model.Ly / 1e3, model.Lz / 1e3
+    x, y = model.x / 1e3, model.y / 1e3
+    if exaggeration is None:
+        exaggeration = max(1.0, 0.3 * max(Lx, Ly) / Lz)
+    ax.computed_zorder = False  # faces first, then the bodies, seen through the faces
+
+    def face(i, along, coord, fixed, alpha):
+        '''Polygon of layer i on a vertical face: along x (fixed y) or along y (fixed x).'''
+        if along == "x":
+            iy = 0 if fixed == 0 else -1
+            top, base = model.top(i)[iy] / 1e3, model.layers[i].interface[iy] / 1e3
+            pts = [(c, fixed, -t) for c, t in zip(coord, top)] + [(c, fixed, -b) for c, b in zip(coord[::-1], base[::-1])]
+        else:
+            ix = 0 if fixed == 0 else -1
+            top, base = model.top(i)[:, ix] / 1e3, model.layers[i].interface[:, ix] / 1e3
+            pts = [(fixed, c, -t) for c, t in zip(coord, top)] + [(fixed, c, -b) for c, b in zip(coord[::-1], base[::-1])]
+        return Poly3DCollection([pts], facecolor=model.layers[i].color, edgecolor="none", alpha=alpha, zorder=1)
+
+    for i in range(len(model.layers)):
+        ax.add_collection3d(face(i, "x", x, Ly, 0.25))     # back face
+        ax.add_collection3d(face(i, "y", y, 0.0, 0.25))    # west face
+        ax.add_collection3d(face(i, "y", y, Lx, 0.35))     # east face
+        ax.add_collection3d(face(i, "x", x, 0.0, 0.55))    # front face: the cross-section of the SVG
+    for label, outline, top, base in _body_prisms(model):
+        color = next(layer.color for layer in model.layers if layer.layer_label == label)
+        upper = [(px, py, -top) for px, py in outline]
+        lower = [(px, py, -base) for px, py in outline]
+        sides = [[upper[k], upper[(k + 1) % len(upper)], lower[(k + 1) % len(lower)], lower[k]] for k in range(len(upper))]
+        ax.add_collection3d(Poly3DCollection([upper, lower] + sides, facecolor=color, edgecolor="k", linewidths=0.3,
+                                             alpha=1.0, zorder=5))
+    # edges of the domain and outline of the cross-section at y = 0
+    corners = [(0, 0), (Lx, 0), (Lx, Ly), (0, Ly)]
+    for (ax0, ay0), (ax1, ay1) in zip(corners, corners[1:] + corners[:1]):
+        for depth in (0.0, -Lz):
+            ax.plot([ax0, ax1], [ay0, ay1], [depth, depth], color="0.4", lw=0.8, zorder=6)
+    for cx, cy in corners:
+        ax.plot([cx, cx], [cy, cy], [0, -Lz], color="0.4", lw=0.8, zorder=6)
+    ax.plot([0, Lx, Lx, 0, 0], [0, 0, 0, 0, 0], [0, 0, -Lz, -Lz, 0], color="tab:blue", lw=1.8, zorder=7)
+    ax.text(0, 0, 0, "  cross-section at y = 0 (b)", color="tab:blue", fontsize=9, zorder=8)
+
+    ax.set_xlim(0, Lx)
+    ax.set_ylim(0, Ly)
+    ax.set_zlim(-Lz, 0)
+    ax.set_box_aspect((Lx, Ly, Lz * exaggeration))
+    ax.view_init(elev=22, azim=-62)
+    ax.set_xlabel("x [km]")
+    ax.set_ylabel("y [km]")
+    ax.set_zlabel("z [km]")
+    ax.tick_params(labelsize=8)
+    ax.grid(False)
+    for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
+        axis.pane.set_alpha(0.0)
+    return exaggeration
+
+
+def plot_setup_3d(model, fname="numerical_setup.png", scenario=None, exaggeration=None):
+    '''
+    Numerical setup of a 3D scenario: (a) the 3D domain, with the layers on its faces and the bodies of the map
+    view (plot_block_3d), and (b) the numerical setup of its cross-section at y = 0 (SVGScenario.plot_setup: layers
+    with their properties, weak seed, temperature and yield strength profiles and velocity boundary conditions).
+    scenario is the SVGScenario of the cross-section; by default it is built from model.svg_file with
+    section=True. Without it (scenario=False), (b) is the layers of the cross-section only.
+    '''
+    import os
+    import tempfile
+    if scenario is None and model.svg_file is not None:
+        from .scenario import SVGScenario
+        scenario = SVGScenario(model.svg_file, section=True, verbose=False)
+    with tempfile.TemporaryDirectory() as folder:
+        section_png = os.path.join(folder, "section.png")
+        if scenario:
+            scenario.plot_setup(section_png)
+        else:
+            from .reader import plot_layers
+            plot_layers(model.section, model.Lx, model.Lz, section_png)
+        image = plt.imread(section_png)
+
+    aspect = image.shape[1] / image.shape[0]
+    height = 7.0
+    fig = plt.figure(figsize=(9.0 + height * aspect, height))
+    gs = fig.add_gridspec(1, 2, width_ratios=[9.0, height * aspect], wspace=0.02)
+    ax3d = fig.add_subplot(gs[0], projection="3d")
+    exaggeration = plot_block_3d(model, ax3d, exaggeration)
+    ax3d.set_title(f"(a) 3D domain: Lx = {model.Lx / 1e3:g} km, Ly = {model.Ly / 1e3:g} km, Lz = {model.Lz / 1e3:g} km\n"
+                   f"{model.Nx} x {model.Ny} nodes in map view; vertical exaggeration {exaggeration:.1f}x",
+                   loc="left", fontsize=11)
+    for k, (label, outline, top, base) in enumerate(_body_prisms(model)):
+        title = next(layer.title for layer in model.layers if layer.layer_label == label)
+        cx, cy = outline[:, 0].max(), outline[:, 1].mean()
+        ax3d.text(cx, cy, -top, f"  {title}: {top - _surface_depth(model):.0f}-{base - _surface_depth(model):.0f} km deep",
+                  fontsize=8, zorder=9)
+    ax2d = fig.add_subplot(gs[1])
+    ax2d.imshow(image)
+    ax2d.set_axis_off()
+    ax2d.set_title("(b) Cross-section at y = 0 (drawn in the SVG)", loc="left", fontsize=11)
+    fig.savefig(fname, dpi=200, bbox_inches="tight")
+    plt.close(fig)
+    return fname
+
+
+def _surface_depth(model):
+    '''Depth of the surface [km] (base of the sticky air when the top layer is air, else 0).'''
+    top = model.layers[-1]
+    return float(np.median(top.interface)) / 1e3 if top.rheology_name == "air" else 0.0

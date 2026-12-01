@@ -108,6 +108,8 @@ Usage
 -----
     tapioca-svg-interfaces scenario.svg -o interfaces.txt --plot setup.png
     tapioca-svg-interfaces scenario.svg --dx 1     (override the horizontal resolution of the SVG)
+    tapioca-svg-interfaces scenario_3d.svg -o interfaces.txt --plot setup.png   (3D: cross-section and map view,
+                                                                              see tapioca.inputs.svg.map_view)
 
 or, from another script:
 
@@ -155,6 +157,7 @@ SHAPE_TAGS = {"rect", "path", "circle", "ellipse", "polygon", "polyline"}
 SVG_VERSION = "1.1"  # version of the SVG format read by tapioca
 INKSCAPE_VERSION = "1.4"  # version of Inkscape (major.minor) used to draw and test the SVG scenarios
 SETUP_LABEL = "setup"  # label (or id) of the shape that gives the model domain, the resolution and the experiment
+MAP_LABEL = "map"  # label of the Inkscape layer with the map view of a 3D scenario (see map_view)
 MIN_THICKNESS = 1.0e3  # default min_thickness [m]: thinner pieces of units drawn thicker elsewhere are removed (see remove_slivers)
 SAMPLING = 100.0  # default vertical sampling [m] used to locate the interfaces in the SVG (see rasterize)
 GRID_PARAMS = ("nx", "ny", "nz", "lx", "ly", "lz", "dimensions", "n_interfaces")  # parameters of param.txt set by the grid
@@ -278,9 +281,9 @@ def read_setup(svg_file):
         key, value = (s.strip() for s in line.split("=", 1))
         if key == "min_thickness" and re.fullmatch(r"0*\.?0*\s*(km|m)?", value):
             values[key] = 0.0  # keep the slivers
-        elif key in ("Lx", "Lz", "dx", "dz", "min_thickness", "sampling"):
+        elif key in ("Lx", "Ly", "Lz", "dx", "dy", "dz", "min_thickness", "sampling"):
             values[key] = parse_thickness(value, where, key)
-        elif key in ("Nx", "Nz"):
+        elif key in ("Nx", "Ny", "Nz"):
             try:
                 values[key] = int(value)
             except ValueError:
@@ -292,7 +295,8 @@ def read_setup(svg_file):
         elif key in PARAMS_TYPES:
             params[key] = value
         else:
-            raise SVGInputError(f"{where}: unknown key '{key}'. Use Lx, Lz, dx, dz (or Nx, Nz), min_thickness, sampling, "
+            raise SVGInputError(f"{where}: unknown key '{key}'. Use Lx, Lz, dx, dz (or Nx, Nz), Ly and dy (or Ny) of a 3D "
+                                f"scenario, min_thickness, sampling, "
                                 f"{', '.join(EXPERIMENT_KEYS)} or a parameter of param.txt (tapioca.PARAMS_TYPES).")
 
     for key in ("Lx", "Lz"):
@@ -302,6 +306,19 @@ def read_setup(svg_file):
     for key in ("min_thickness", "sampling"):
         if key in values:
             setup[key] = values[key]
+    # 3D scenario (map view, see map_view): length and resolution along y
+    if "Ly" in values:
+        setup["Ly"] = values["Ly"]
+        if "dy" in values:
+            setup["Ny"] = points_from_spacing(values["Ly"], values["dy"], "dy")
+            if "Ny" in values and values["Ny"] != setup["Ny"]:
+                raise SVGInputError(f"{where}: dy and Ny do not agree; give only one of them.")
+        elif "Ny" in values:
+            setup["Ny"] = values["Ny"]
+        else:
+            raise SVGInputError(f"{where}: give the resolution dy (or Ny) along y in the description.")
+    elif "dy" in values or "Ny" in values:
+        raise SVGInputError(f"{where}: dy (or Ny) is given without Ly.")
     for d, N, L in (("dx", "Nx", "Lx"), ("dz", "Nz", "Lz")):
         if d in values:
             setup[N] = points_from_spacing(values[L], values[d], d)
@@ -355,13 +372,27 @@ def parse_description(text, where):
     return rheology, props, thickness
 
 
+def map_elements(root):
+    '''
+    Elements of the map view of a 3D scenario: the group labelled MAP_LABEL ("map", an Inkscape layer) and
+    everything inside it. Their shapes give the footprints of the bodies in (x, y) and are read by map_view, not
+    as units of the cross-section.
+    '''
+    found = set()
+    for el in root.iter():
+        if el.tag.replace(SVG_NS, "") == "g" and el.get(INKSCAPE_LABEL) == MAP_LABEL:
+            found.update(el.iter())
+    return found
+
+
 def read_units(svg_file):
     '''
-    Read label, title and description of the shapes.
+    Read label, title and description of the shapes (the shapes of the map view are not units, see map_elements).
     Return {shape id: unit label} and {unit label: dict(rheology, props, title)}.
     '''
     root = ET.parse(svg_file).getroot()
     parent = {child: el for el in root.iter() for child in el}
+    in_map = map_elements(root)
 
     def child_text(el, tag):
         node = el.find(SVG_NS + tag)
@@ -374,7 +405,7 @@ def read_units(svg_file):
     pending = []  # shapes with a label but no description of their own
 
     for el in root.iter():
-        if el.tag.replace(SVG_NS, "") not in SHAPE_TAGS or is_setup_shape(el):
+        if el.tag.replace(SVG_NS, "") not in SHAPE_TAGS or is_setup_shape(el) or el in in_map:
             continue
         # nearest element (itself or a group above it) with a description
         node = el
@@ -671,6 +702,14 @@ def build_stack(grid, dz, Lz, unit_names):
     conversion to the convention of Mandyoc (z positive upwards, from -Lz to 0, row 0 at the base)
     happens once, in layers_to_builder (z = -depth), which creates the interfaces of MandyocBuilder.
     '''
+    return stack_from_columns(column_runs(grid, dz, Lz), Lz)
+
+
+def column_runs(grid, dz, Lz):
+    '''
+    Runs of units of each column of a grid of units (Nzs, Nx), from bottom to top: a list of (units, depth of the
+    top of each run [m]), one per column.
+    '''
     Nzs, Nx = grid.shape
     if (grid < 0).any():
         iz, ix = np.argwhere(grid < 0)[0]
@@ -678,8 +717,6 @@ def build_stack(grid, dz, Lz, unit_names):
         raise SVGInputError(f"{n} sample points are not covered by any unit "
                  f"(first one at column {ix}, depth {(iz + 0.5) * dz / 1e3:.2f} km). "
                  "Check gaps between shapes or draw a background rectangle.")
-
-    # runs of each column, from bottom to top: (units, depth of the top of each run)
     columns = []
     for ix in range(Nx):
         col = grid[::-1, ix]
@@ -687,7 +724,17 @@ def build_stack(grid, dz, Lz, unit_names):
         units = tuple(int(u) for u in col[np.r_[change, Nzs - 1]])
         tops = [Lz - (c + 1) * dz for c in change] + [0.0]
         columns.append((units, tops))
+    return columns
 
+
+def stack_from_columns(columns, Lz, row=None):
+    '''
+    Single stack of units (bottom to top) that fits the runs of every column (column_runs), and the base depth of
+    each slot in each column, an array (n_layers, n_columns) in m (see build_stack). row is the number of columns
+    of each row when the columns come from several rows (the rows along y of a 3D scenario, see map_view): the
+    interfaces of a body continue flat around it from the nearest column of the same row.
+    '''
+    Nx = len(columns)
     unique = sorted({c[0] for c in columns}, key=len, reverse=True)
     stack = list(unique[0])
     for seq in unique[1:]:
@@ -719,6 +766,9 @@ def build_stack(grid, dz, Lz, unit_names):
             if b is None:
                 continue
             cols = np.nonzero(present[a + 1:b].any(axis=0))[0]
+            if row is not None:  # nearest column of the same row, if the body is in that row
+                same = cols[cols // row == ix // row]
+                cols = same if same.size else cols
             if not cols.size:
                 continue
             near = cols[np.argmin(np.abs(cols - ix))]
@@ -836,7 +886,7 @@ def rescale_thickness(stack, base, grid, under, unit_names, units, Lz, dz):
 ## I think the `MandyocLayer` is equivalent to the interfaces within `MandyocBuilder`
 ## May this function should return a xr.Dataset to be loaded as the interfaces or
 ## the whole `MandyocBuilder.DTree.interfaces`. A delicated merge is necessary
-def layers_from_svg(svg_file, Lx, Lz, Nx, dz=100.0, setup_id=None, min_thickness=None, verbose=True):
+def layers_from_svg(svg_file, Lx, Lz, Nx, dz=100.0, setup_id=None, min_thickness=None, verbose=True, exclude=()):
     '''
     Read the SVG and return the list of MandyocLayer (bottom to top) with their
     interfaces (base depth, m) set. Lx, Lz and dz in m.
@@ -862,6 +912,9 @@ def layers_from_svg(svg_file, Lx, Lz, Nx, dz=100.0, setup_id=None, min_thickness
         0 keeps them). If None, min_thickness of the setup shape, or MIN_THICKNESS (1 km). Default is None.
     verbose : bool, optional
         If True, print information about the layers and scaling. Default is True.
+    exclude : sequence of str, optional
+        Labels of units whose shapes are not painted, as if they were not drawn (the units under them take
+        their place). Used by map_view for the bodies placed by the map view. Default is ().
     '''
     if setup_id is None or min_thickness is None:
         setup = read_setup(svg_file)
@@ -875,6 +928,7 @@ def layers_from_svg(svg_file, Lx, Lz, Nx, dz=100.0, setup_id=None, min_thickness
     if not units:
         raise SVGInputError("No shape with description found in the SVG.")
     unit_names = list(units)
+    shape_unit = {sid: label for sid, label in shape_unit.items() if label not in exclude}
 
     x, zdepth, dz, grid, under, colors = rasterize(svg_file, shape_unit, unit_names, Lx, Lz, Nx, dz, setup_id,
                                                    verbose=verbose)
@@ -1045,6 +1099,19 @@ def _main():
 
     min_thickness = args.min_thickness * 1.0e3 if args.min_thickness is not None else None
     sampling = args.sampling * 1.0e3 if args.sampling else setup.get("sampling", SAMPLING)
+    from .map_view import has_map_view, layers3d_from_svg, write_interfaces_3d, plot_setup_3d
+    if has_map_view(args.svg):  # 3D scenario: cross-section and map view
+        if args.setup_id:
+            raise SVGInputError("--setup-id is not supported in 3D scenarios: use the shape labelled 'setup'.")
+        model = layers3d_from_svg(args.svg, dict(setup, Lx=Lx, Lz=Lz, Nx=Nx), sampling=sampling,
+                                  min_thickness=min_thickness)
+        write_interfaces_3d(model, args.output)
+        print(f"Wrote {args.output} (3D: {model.Nx} x {model.Ny} nodes)")
+        if args.plot:
+            plot_setup_3d(model, args.plot)
+            print(f"Wrote {args.plot}")
+        return
+
     layers = layers_from_svg(args.svg, Lx, Lz, Nx, dz=sampling, setup_id=args.setup_id, min_thickness=min_thickness)
     write_interfaces(layers, Lx, Lz, args.output)
     print(f"Wrote {args.output}")

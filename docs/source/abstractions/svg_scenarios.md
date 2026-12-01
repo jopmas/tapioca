@@ -230,9 +230,10 @@ flowchart LR
 
 ## 5. 3D scenarios: the map view (proposal)
 
-> **Status: proposal.** Not implemented yet. The example
-> `examples/svg_scenarios_3d/rifting_offset_seeds/rifting_offset_seeds.svg` shows the format, but `tapioca-svg`
-> does not read the `map` layer yet.
+> **Status: interfaces only.** `tapioca.inputs.svg.map_view` reads the map view and writes the `interfaces.txt` of a
+> 3D scenario and its numerical setup figure (`tapioca-svg-interfaces`). `SVGScenario` (`tapioca-svg`) still builds
+> only 2D scenarios and refuses a 3D SVG: the 3D temperature, velocity and `param.txt` need the generic builders.
+> Example: `examples/svg_scenarios_3d/rifting_offset_seeds/rifting_offset_seeds.svg`.
 
 A 3D scenario is drawn as a 2D scenario plus, when needed, a **map view** of the domain. Without the map view, the
 cross-section is extruded along y. The map view tells where each body (weak seed, basin, plume...) is in (x, y);
@@ -310,6 +311,50 @@ flowchart LR
     of the stack already does.
 *   **Ends of the footprint:** abrupt. An optional `taper = ... km` in the description of a shape of the map view,
     tapering the thickness at the ends, may be added later.
+
+### Implementation (`map_view.layers3d_from_svg`)
+
+```mermaid
+flowchart TD
+    SVG["scenario_3d.svg"]
+    SEC["layers_from_svg<br/>cross-section with every body<br/>(profiles, scaling of h)"]
+    BG["layers_from_svg(exclude=bodies of the map)<br/>background, extruded along y"]
+    MAP["read_map<br/>footprints in (x, y), depth, h"]
+    ROWS["each row y: background grid (depth, x)<br/>+ profiles painted on the footprints"]
+    STACK["column_runs of every column of every row<br/>stack_from_columns(row = Nx)"]
+    OUT["Layers3D: interfaces (Ny, Nx)<br/>write_interfaces_3d, plot_setup_3d"]
+    SVG --> SEC --> ROWS
+    SVG --> BG --> ROWS
+    SVG --> MAP --> ROWS
+    ROWS --> STACK --> OUT
+```
+
+*   **Cross-section and background:** the cross-section is read twice by `layers_from_svg`: with every body (their
+    profiles, after the scaling of `h`) and without the bodies of the map view (`exclude`), which gives the
+    background: the units under those bodies take their place, as if they were not drawn.
+*   **Rows:** each row y starts from the grid of units of the background (depth, x). Each footprint paints its
+    body on the intervals it covers in that row: the profile of the cross-section is stretched along x and, with
+    `depth` or `h`, moved to `depth` below the surface (the base of the sticky air, when the top unit is air) and
+    scaled to `h`. A node on the edge of a footprint belongs to it on its west and south edges (and on the sides
+    of the domain), so a footprint from x1 to x2 takes the nodes in [x1, x2).
+*   **Stack:** `build_stack` is split into `column_runs` (the runs of units of each column) and
+    `stack_from_columns` (one stack for all the columns): the columns of every row give one stack, with
+    interfaces z(x, y). A seed raised from the lower to the upper crust gets the slots of both hosts.
+*   **interfaces.txt:** the 13 parameters of the layers, then one line per node, x fastest and then y (node
+    `j * Nx + i`), as Mandyoc reads it with `dimensions = 3`. `param.txt` needs `dimensions = 3`, `ny`, `ly` and
+    `n_interfaces`, which `tapioca-svg-interfaces` prints.
+
+### Numerical setup figure
+
+`plot_setup_3d` draws (a) the map view with the footprints in the colour of their body, each with the depth of its
+top below the surface and where that depth comes from (the map or the cross-section), and dashed lines at the
+cross-sections drawn below it: (b) y = 0, the cross-section drawn in the SVG, and (c, d) y = Ly / 2 and y = Ly
+(`sections` chooses other y). The cross-sections are drawn from the unit of each point, so layers of zero thickness
+do not leave lines.
+
+```bash
+tapioca-svg-interfaces rifting_offset_seeds.svg -o interfaces.txt --plot numerical_setup.png
+```
 
 ### Alternative not chosen: mask
 

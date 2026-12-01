@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8" standalone="no"?>
-<!-- PROPOSAL of the format of 3D scenarios (docs/source/abstractions/svg_scenarios.md, section 5).
-     tapioca-svg does not read the map layer yet.
+<!-- Format of 3D scenarios (docs/source/abstractions/svg_scenarios.md, section 5).
+     tapioca-svg-interfaces writes its 3D interfaces.txt and numerical setup figure.
      Top: cross-section at y = 0, the south face of the block (lithologies at half horizontal scale, 1600 x 300 km).
      Bottom: map view (layer map, half scale, 1600 x 600 km, north up).
      The weak seed has two offset segments: the first straight, the second oblique, overlapping in y.

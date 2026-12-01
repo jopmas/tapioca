@@ -119,7 +119,8 @@ from .refined_mesh import refined_nodes, regrid_inputs
 from ... import __version__
 from .reader import (SVGInputError, SETUP_LABEL, MIN_THICKNESS, SAMPLING, EXPERIMENT_KEYS, SVG_VERSION, INKSCAPE_VERSION,
                      svg_versions, read_setup, layers_from_svg, layers_to_builder, points_from_spacing, parse_quantity,
-                     layer_indices, slot_thickness, layer_thickness, unit_layer)
+                     layer_indices, slot_thickness, layer_thickness, unit_layer, MAP_LABEL)
+from .map_view import has_map_view
 
 # (setting, minimum, value must be greater than the minimum): used in param.txt and in the initial temperature
 THERMAL_SETTINGS = (("heat_capacity", 0.0, True),
@@ -280,6 +281,10 @@ class SVGScenario(SVGChecks, VerboseExtension):
         self.svg_file = self._check_file('SVG file', svg_file)
         self._check_keys('setting', settings, EXPERIMENT_KEYS)
         setup = self._check_setup(read_setup(svg_file), svg_file, SETUP_LABEL)
+        if 'Ly' in setup or has_map_view(svg_file):
+            raise self.error(f"{svg_file} is a 3D scenario (Ly or a layer '{MAP_LABEL}'): SVGScenario builds only 2D "
+                             f"scenarios for now. Write the interfaces.txt of a 3D scenario with tapioca-svg-interfaces "
+                             f"(see tapioca.inputs.svg.map_view).")
         self.svg_version, self.inkscape_version = svg_versions(svg_file)
         self._check_svg_versions(svg_file, self.svg_version, self.inkscape_version, SVG_VERSION, INKSCAPE_VERSION)
 

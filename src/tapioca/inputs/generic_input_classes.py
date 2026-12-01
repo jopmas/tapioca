@@ -16,7 +16,7 @@ from  scipy.sparse.linalg import bicgstab, spsolve
 
 from .checks import InputError
 from .._variables import VARS_TYPES, PARAMS_TYPES, VARIABLES_LIST, INTERFACES_PARAMETERS,DEFAULT_MATERIAL,MATERIAL_PARAMETERS,PARAMETERS_UNITS,SEC_PER_YEAR
-from .._aux_functions import read_params, evaluate_params, ensure_directory_exists, build_diagonals_2D, spsolve_heat_col, get_interface, _numba_diffusion_loop, _Druker_Prager_YS, _Byerlee_law_YS, _visc_dislocation_creep
+from .._aux_functions import read_params, evaluate_params, ensure_directory_exists, build_diagonals_2D, spsolve_heat_col, get_interface, _numba_diffusion_loop, _Drucker_Prager_YS, _Byerlee_law_YS, _visc_dislocation_creep
 
 __all__ = ['MandyocBuilder','TemperatureFieldBuilder','VelocityFieldBuilder','GenericTimeConditions']
 
@@ -530,8 +530,8 @@ class MandyocBuilder(GeometryDomain,VerboseExtension):
             vz = xr.where(vz.z==0, velocbuilder.velocs.top.vz, vz)
             vz = xr.where(vz.z==self.Lz, velocbuilder.velocs.bot.vz, vz)
 
-            self.DTree.fields['vx'] = vx.transpose('z','x')
-            self.DTree.fields['vz'] = vz.transpose('z','x')
+        self.DTree.fields['vx'] = vx.transpose('z','x')
+        self.DTree.fields['vz'] = vz.transpose('z','x')
 
 
         self.DTree.fields['vx'].attrs['units'] = 'm/s'
@@ -629,7 +629,7 @@ class MandyocBuilder(GeometryDomain,VerboseExtension):
 
         return self
 
-    def calculate_YSE(self, plastic:str='druker-prager', viscous:str='dislocation', **kargs):
+    def calculate_YSE(self, plastic:str='drucker-prager', viscous:str='dislocation', **kargs):
         '''
         Calculate the Yield Stress Envelope considering the viscoplastic rheology adopted in Mandyoc (initial and softened). 
         Furthermore, this function creates the plastic and viscous YSE and stores it in the `fields` dataset.
@@ -694,17 +694,17 @@ class MandyocBuilder(GeometryDomain,VerboseExtension):
         c = self.DTree.fields.cohesion_max  #cohesion initial
         c_soft = self.DTree.fields.cohesion_min  #after strain softening
         
-        if plastic.lower() == 'druker-prager':
+        if plastic.lower() == 'drucker-prager':
             phi = self.DTree.fields.friction_angle_max #friction angle
             phi_soft = self.DTree.fields.friction_angle_min #after strain softening
 
-            self.DTree.fields['plastic_YSE'] = _Druker_Prager_YS(c, phi, P)
-            self.DTree.fields['plastic_YSE_soft'] = _Druker_Prager_YS(c_soft, phi_soft, P)
+            self.DTree.fields['plastic_YSE'] = _Drucker_Prager_YS(c, phi, P)
+            self.DTree.fields['plastic_YSE_soft'] = _Drucker_Prager_YS(c_soft, phi_soft, P)
 
-            self.DTree.fields['plastic_YSE'].attrs['method'] = 'Druker-Prager'
-            self.DTree.fields['plastic_YSE_soft'].attrs['method'] = 'Druker-Prager'
+            self.DTree.fields['plastic_YSE'].attrs['method'] = 'Drucker-Prager'
+            self.DTree.fields['plastic_YSE_soft'].attrs['method'] = 'Drucker-Prager'
 
-            self._print_verbose('Plastic rheology: Druker-Prager Criterion')
+            self._print_verbose('Plastic rheology: Drucker-Prager Criterion')
 
         elif plastic.lower() == 'byerlee':
             mu = kargs.get('mu',0.6) #generic values
@@ -816,7 +816,7 @@ class MandyocBuilder(GeometryDomain,VerboseExtension):
                 max_seq = len(seq.strip()) if len(seq.strip()) > max_seq else max_seq
 
         max_seq += 3
-        print(max_seq)
+
         with open(os.path.join(self.path,"interfaces.txt"), "w") as f:
             for line in base_text.split("\n")[:-1]:
                 all_seqs = line.strip().split('  ')
@@ -913,7 +913,8 @@ class MandyocBuilder(GeometryDomain,VerboseExtension):
                       'lx':self.Lx,
                       'lz':-self.Lz,
                       'dimensions':self.dimensions,
-                      'n_interfaces':len(self.DTree.interfaces)-1
+                      'n_interfaces':len(self.DTree.interfaces)-1,
+                      'interfaces_from_ascii': True
                     }
         
         if self.dimensions == 3:
@@ -924,9 +925,14 @@ class MandyocBuilder(GeometryDomain,VerboseExtension):
         for k in list(params_to_check.keys()):
             if hasattr(self,k):
                 temp_param[params_to_check[k]] = getattr(self,k)
-        
+
 
         fixed_parameters = list(temp_param.keys())
+
+        # check temperatures and velocity: defaults from the fields of the builder, which the given parameters
+        # replace (the SVG scenarios write input_velocity_0.txt with VelocityFieldBuilder, outside the fields)
+        temp_param['temperature_from_ascii'] = 'temperature' in self.DTree.fields
+        temp_param['velocity_from_ascii'] = 'vx' in self.DTree.fields and 'vz' in self.DTree.fields
         ## BUG (Claude): evaluate_params raises KeyError for a parameter that is not in PARAMS_TYPES, so the
         ## message below ("is not in the current parameters list") is never reached.
         read_input = evaluate_params(param_file, params_str, **params_dict)
@@ -1374,8 +1380,8 @@ class VelocityFieldBuilder:
             
         if boundary in ['bot', 'top']:
             normal = 1 if boundary == 'top' else -1
-            ranges = [self.x.min()+1.5*self.dx, self.x.max()-1.5*self.dx]
-            width = (self.Lx-3*self.dx) * self.unifac_len
+            ranges = [self.x.min(), self.x.max()]
+            width = (self.Lx) * self.unifac_len
             vz_compensation = (target_flux / width) * normal
             
             # self.scenario._print_verbose(f"Applying compensating Vz = {vz_compensation:.3e} to the {boundary} boundary")
@@ -1384,8 +1390,8 @@ class VelocityFieldBuilder:
 
         elif boundary in ['left', 'right']:
             normal = 1 if boundary == 'right' else -1
-            ranges = [self.z.min()+1.5*self.dz, self.z.max()-1.5*self.dz]
-            width = (self.Lz-3*self.dz) * self.unifac_len
+            ranges = [self.z.min(), self.z.max()]
+            width = abs(self.Lz) * self.unifac_len
             vx_compensation = (target_flux / width) * normal
                        
             # self.scenario._print_verbose(f"Applying compensating Vx = {vx_compensation:.3e} to the {boundary} boundary")
@@ -1764,21 +1770,41 @@ class TemperatureFieldBuilder:
 
     def apply_linear_temperature(self, t_pot:float=1350.0):
         '''
-        Initialise ``temperature`` from a linear geotherm and a mantle adiabat.
+        Initialise ``temperature`` from a linear lithospheric geotherm and a mantle adiabat.
 
-        This method must be called before any solver
-        (`solve_heat_column`, `solve_heat_1D`,
-        `solve_heat_2D`, `solve_heat_diffusion2D`), because the
-        solvers read ``self.t_pot`` — which is only set here — to build
-        their boundary conditions.
+        Constructs a 2D initial thermal field across the domain by combining a
+        conductive linear gradient above the Lithosphere–Asthenosphere Boundary (LAB)
+        with an adiabatic gradient in the underlying asthenospheric mantle.
+
+        This method must be called **after** defining ``self.lithosphere_thickness``
+        (a 1D profile of length ``Nx`` representing the LAB depth along ``x``) and
+        **before** running any thermal solver (``solve_heat_column``, ``solve_heat_1D``,
+        ``solve_heat_2D``, ``solve_heat_diffusion2D``), as the solvers read
+        ``self.t_pot``—which is set here—to build their boundary conditions.
 
         Parameters
         ----------
+        t_pot : float, optional
+            The mantle potential temperature (extrapolated to the surface,
+            :math:`z_{\\text{corr}} = 0`), in °C. Default is ``1350.0``.
 
-        t_pot: float, optional
-            The potential temperature of the mantle, in °C.
-            
-            Default is 1350.0.
+        Returns
+        -------
+        TemperatureFieldBuilder
+            Returns ``self`` with ``self.temperature`` updated (units set to
+            ``'deg C'``) to enable method chaining.
+
+        Notes
+        -----
+        **Mantle Adiabatic Profile**:
+           In the convecting asthenosphere, temperature follows an exponential
+           adiabat controlled by gravity :math:`g` (``self.g < 0``), thermal
+           expansivity :math:`\\alpha` (``self.alpha``), and specific heat capacity
+           :math:`c_p` (``self.c_cap``):
+
+           .. math::
+
+              T_{\\text{adiab}}(z) = \\frac{T_{\\text{pot}}}{\\exp\\left(\\frac{g \\, \\alpha \\, (-z_{\\text{corr}})}{c_p}\\right)}
         '''
         self.t_pot = t_pot
 

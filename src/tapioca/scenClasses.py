@@ -90,6 +90,11 @@ class MandyocScen:
         filtered. Required if `filter_air` is True.
         
         Default is None.
+    set_nan : float, optional
+        Value to be considered "NoData" in X and Z. The values will be 
+        converted to nan. If None, `set_nan` is not considered.
+
+        Default is None.
     verbose : bool, optional
         If True, prints status messages to the console during loading and processing
         tasks. 
@@ -106,6 +111,13 @@ class MandyocScen:
         A dictionary of the parameters parsed from `param.txt`.
     DTree : xarray.DataTree
         The hierarchical data structure containing all loaded model outputs.
+    XMAX,XMIN,ZMIN,ZMAX : float
+        The domain boundaries for the loaded scenario. They are equivalent to the Lx 
+        and Lz parameters if the whole domain is loaded.
+    dx,dz : float
+        The node's spacing in x and z (constants).
+    dt : np.ndarray
+        The time spacing between the steps, which varies over the simulation.
     xlimits : list of float
         The horizontal spatial limits applied to the data.
     zlimits : list of float
@@ -131,7 +143,7 @@ class MandyocScen:
                  xlimits:list=None, zlimits:list=None, tlimits:list=None, # ylimits should be implemented for the 3D version
                  thick_air:float=40e3,
                  chunks_vars:dict={"x": 'auto', "z": 'auto', 'time': "auto"},
-                 filter_air:bool=True, air_layer:int=None, #only relevant if load particles
+                 filter_air:bool=True, air_layer:int=None, set_nan:float=None, #only relevant if load particles
                  verbose:bool=False):
 
         # Setting directories and scen name
@@ -151,7 +163,10 @@ class MandyocScen:
         
         if len(variables) == 0:
             raise ValueError("The 'variables' list cannot be empty. Need at least one variable to extract metadata.")
-        
+
+        self.dx = None
+        self.dz = None
+        self.dt = None
         self.get_scenarioData(variables[0])
         
         self.xlimits = xlimits if xlimits is not None else [self.XMIN, self.XMAX]
@@ -160,9 +175,9 @@ class MandyocScen:
         self.thick_air = thick_air #m
 
         
-        self._print_verbose(f'x limits: {self.xlimits}')
-        self._print_verbose(f'z limits: {self.zlimits}')
-        self._print_verbose(f'time limits: {self.tlimits}')
+        self._print_verbose(f'x limits: {self.xlimits} (dx = {self.dx: 11.4f})')
+        self._print_verbose(f'z limits: {self.zlimits} (dz = {self.dz: 11.4f})')
+        self._print_verbose(f'time limits: {self.tlimits} (average dt = {np.mean(self.dt): 3.8f})')
         
         self.z_corrected = False
         self.particles_loaded = False
@@ -207,7 +222,7 @@ class MandyocScen:
             
         # Loading particles
         if load_particles:
-            self._load_particles(particles_file, chunks={'id': 'auto'}, filter_air=filter_air, air_layer=air_layer)
+            self._load_particles(particles_file, chunks={'id': 'auto'}, filter_air=filter_air, air_layer=air_layer,set_nan=set_nan)
             
         self._print_verbose(f"Particles [{particles_file}] loaded")
         
@@ -278,6 +293,10 @@ class MandyocScen:
             self.ZMIN = ds.z.min().item()
             self.TMAX = ds.time.max().item()
             self.TMIN = ds.time.min().item()
+
+            self.dx = abs(float(ds.x[1] - ds.x[0]))
+            self.dz = abs(float(ds.z[1] - ds.z[0]))
+            self.dt = np.diff(ds.time.values)
 
         return True
     
@@ -413,7 +432,8 @@ class MandyocScen:
             
         return v
     
-    def _load_particles(self, name, chunks={'id': 'auto'}, filter_air=True, air_layer=None):
+    def _load_particles(self, name:str, chunks:dict={'id': 'auto'}, filter_air:bool=True, 
+                            air_layer:int=None, set_nan:float=None):
         """
         Loads Lagrangian particle trajectories from a NetCDF file into the DataTree.
 
@@ -442,6 +462,12 @@ class MandyocScen:
             to the air phase. 
             
             Default is None.
+        
+        set_nan : float, optional
+            Value to be considered "NoData" in X and Z (e.g. -999.). The values will be 
+            converted to nan. If None, `set_nan` is not considered.
+
+            Default is None.
 
         Returns
         -------
@@ -467,7 +493,11 @@ class MandyocScen:
             particles = particles.set_coords('step')
         
         particles = particles.sel(time=slice(self.tlimits[0], self.tlimits[-1]))
-        
+
+        if set_nan is not None:
+            particles['x'] = particles['x'].where(particles['x'] != set_nan)
+            particles['z'] = particles['z'].where(particles['z'] != set_nan)
+
         if filter_air and 'lithology' in particles.data_vars:
             if isinstance(air_layer, int): air = air_layer
             else: air = int(particles.lithology.max()) #future: find air layer by density?
@@ -479,21 +509,20 @@ class MandyocScen:
         self.DTree['/particles/original'] = particles
         self.particles_loaded = True
         return True
+
     
-    # Future improvements: remove replace original, redudant if you can select "original"
-    # Replace "selected" and "selection" for "source" and "target/dest"
-    def _apply_selection(self, valid_ids, selected_name='', selection_name=''):
+    def _apply_selection(self, valid_ids:np.ndarray, 
+                         source_name:str='', target_name:str=''):
         """
         Internal function to select a dataset by the IDs and store it in the DataTree.
         """
 
-        paths, names, pts = self._eval_particles_selection(selected_name=selected_name,selection_name=selection_name,get_selection=True)
+        paths, names, pts = self._eval_particles_selection(source_name=source_name,target_name=target_name,get_selection=True)
         source_path, target_path = paths
-        selected_name, selection_name = names
+        source_name, target_name = names
 
-    
-        self._print_verbose(f'Selected particles: {selected_name}')
-        self._print_verbose(f'Selection at: {selection_name}')
+        self._print_verbose(f'Selected particles: {source_name}')
+        self._print_verbose(f'Selection at: {target_name}')
 
         # Lazy selection
         pts = self.DTree[source_path].ds
@@ -502,42 +531,68 @@ class MandyocScen:
         gc.collect()
         return None
 
-    def _eval_particles_selection(self,selected_name, selection_name, get_selection=False):
-        '''
-        [Ongoing]: Evaluate the selection names and paths  -for particles
-        '''
+    def _eval_particles_selection(self,source_name:str, target_name:str, 
+                                  get_selection:bool=False):
+        """
+        Internal method that evaluates and validates particle node paths and names for selection operations.
 
-        if len(selection_name) == 0:
-            selection_name = 'selected'
+        Parameters
+        ----------
+        source_name : str
+            The input node name.
+        target_name : str
+            The desired output node name.
+        get_selection : bool, optional
+            If True, returns the dataset object alongside paths and names.
+
+        Returns
+        -------
+        tuple
+            (paths, names, dataset) or (paths, names) where paths and names are tuples 
+            of (source, target).
+        """
+
+        if len(target_name) == 0:
+            target_name = 'selected'
         
-        if len(selected_name) == 0:
-            selected_name = 'original'
+        if len(source_name) == 0:
+            source_name = 'original'
         
-        source_path = f'/particles/{selected_name}'
-        target_path = f'/particles/{selection_name}'
+        source_path = f'/particles/{source_name}'
+        target_path = f'/particles/{target_name}'
 
         if get_selection:
-            return (source_path,target_path), (selected_name,selection_name), self.DTree[source_path].ds
+            return (source_path,target_path), (source_name,target_name), self.DTree[source_path].ds
         else:
-            return (source_path,target_path), (selected_name,selection_name)
-
-    def _get_pts(self, select_original=True, selected_name=''):
-        if select_original==True: selected_name = 'original'
-        elif selected_name == '': selected_name = 'selected'
-        pts = self.DTree.particles[selected_name].ds
-        return pts, selected_name
+            return (source_path,target_path), (source_name,target_name)
     
     #Selecting particles
-    def selectParticles_bytimerange(self, timerange, select_original=True, selected_name='',
-                                    selection_name='', replace_original=False):
-        '''
-        select particles that appeared (e.g. sedimented) within the specified time range
-        timerange : array-like = [tmin, tmax]
-        '''
+    def selectParticles_bytimerange(self, timerange:list, 
+                    source_name:str='', target_name:str=''):
+        """
+        Selects particles that entered the domain (i.e., appeared) between two timesteps.
+
+        This identifies particles present at `timerange[1]` that were not present 
+        at `timerange[0]` to create a selection.
+
+        Parameters
+        ----------
+        timerange : list of float
+            Time range [t_start, t_end] in Myr.
+        source_name : str, optional
+            Node name in `'/particles/'` to filter from.
+        target_name : str, optional
+            Node name in `'/particles/'` where the selection will be saved.
+
+        Returns
+        -------
+        MandyocScen
+            Returns the class instance for method chaining.
+        """
         # apply the support selection function
-        paths, names,pts = self._eval_particles_selection(selected_name=selected_name,selection_name=selection_name,get_selection=True)
+        paths, names,pts = self._eval_particles_selection(source_name=source_name,target_name=target_name,get_selection=True)
         source_path, target_path = paths
-        selected_name, selection_name = names
+        source_name, target_name = names
         
         # select particles based on two snapshots
         snap_0 = pts.sel(time=timerange[0], method='nearest').compute()
@@ -554,23 +609,42 @@ class MandyocScen:
             
         # apply the support selection function
         self._apply_selection(ids, 
-                              selected_name=selected_name,
-                              selection_name=selection_name)
+                              source_name=source_name,
+                              target_name=target_name)
         return self
         
     
-    def selectParticles_bycoords(self, xlim=None, zlim=None, tsel=None, 
-                                 select_original=True,selected_name='',selection_name='',replace_original=False):
-        '''
-        coords : list = [[xmin, xmax],[zmin,zmax]]
-        '''
+    def selectParticles_bycoords(self, xlim:list=None, zlim:list=None, tsel:float=None, 
+                source_name:str='',target_name:str=''):
+        """
+        Selects particles within a specific spatial box at a given timestep.
+
+        Parameters
+        ----------
+        xlim : list of float, optional
+            Horizontal bounds [xmin, xmax]. If None, uses `self.xlimits`.
+        zlim : list of float, optional
+            Vertical bounds [zmin, zmax]. If None, uses `self.zlimits`.
+        tsel : float, optional
+            The specific time (Myr) to perform the spatial selection. 
+            If None, defaults to the first timestep (0).
+        source_name : str, optional
+            Node name in `'/particles/'` to filter from. Defaults to 'original'.
+        target_name : str, optional
+            Node name in `'/particles/'` where the selection will be saved.
+
+        Returns
+        -------
+        MandyocScen
+            Returns the class instance for method chaining.
+        """
         
         if xlim is None: xlim = self.xlimits
         if zlim is None: zlim = self.zlimits
 
-        paths, names, pts = self._eval_particles_selection(selected_name=selected_name,selection_name=selection_name,get_selection=True)
+        paths, names, pts = self._eval_particles_selection(source_name=source_name,target_name=target_name,get_selection=True)
         source_path, target_path = paths
-        selected_name, selection_name = names
+        source_name, target_name = names
             
         if tsel is None: tsel = 0
         
@@ -584,19 +658,36 @@ class MandyocScen:
               
         # apply the support selection function
         self._apply_selection(ids, 
-                              selected_name=selected_name,
-                              selection_name=selection_name)
+                              source_name=source_name,
+                              target_name=target_name)
         
         return self
     
     
-    def selectParticles_bylithology(self, lithologies, tsel=None, selected_name='',selection_name=''):
-        '''
-        select particles by lithologies
-        '''
+    def selectParticles_bylithology(self, lithologies:list, tsel:float=None, source_name:str='',target_name:str=''):
+        """
+        Selects particles based on their lithological phase at a given timestep.
+
+        Parameters
+        ----------
+        lithologies : list of int
+            List of lithology IDs to select.
+        tsel : float, optional
+            The specific time (Myr) to perform the selection. 
+            If None, defaults to 0.
+        source_name : str, optional
+            Node name in `'/particles/'` to filter from. Defaults to 'original'.
+        target_name : str, optional
+            Node name in `'/particles/'` where the selection will be saved.
+
+        Returns
+        -------
+        MandyocScen
+            Returns the class instance for method chaining.
+        """
         
-        paths, names,pts0 = self._eval_particles_selection(selected_name=selected_name,selection_name=selection_name,get_selection=True)
-        selected_name, selection_name = names
+        paths, names,pts0 = self._eval_particles_selection(source_name=source_name,target_name=target_name,get_selection=True)
+        source_name, target_name = names
         pts = pts0.copy()
 
         if tsel is None: tsel = 0 # Future: to create a function to evaluate an automatic tsel
@@ -606,23 +697,42 @@ class MandyocScen:
         ids =  pts.id.where(cond, drop=True).values
         
         self._apply_selection(ids, 
-                              selected_name=selected_name, 
-                              selection_name=selection_name)
+                              source_name=source_name, 
+                              target_name=target_name)
         return self
     
     
-    def classify_ParticlesRange(self, domain_intervals, tsel=None,
-                               selected_name='',selection_name=''):
+    def classify_ParticlesRange(self, domain_intervals:dict, tsel:float=None,
+                               source_name:str='',target_name:str=''):
         
         """
-        [ongoing]
+        Classifies all particles into domains based on X-coordinate ranges at a specific timestep.
+
+        The classification result is stored as a new coordinate variable in the particles dataset.
+
+        Parameters
+        ----------
+        domain_intervals : dict
+            Dictionary defining categories and their X-ranges. Must include 
+            a 'field_name' key (e.g., {'field_name': 'my_domain', 'necking': [100e3,200e3], 'distal': [200e3, 300e3]}).
+        tsel : float, optional
+            The specific time (Myr) for the classification snapshot.
+        source_name : str, optional
+            Node name in `'/particles/'` to classify.
+        target_name : str, optional
+            Node name in `'/particles/'` where the updated dataset is saved.
+
+        Returns
+        -------
+        MandyocScen
+            Returns the class instance for method chaining.
         """
         #Classify all particles based on X ranges, given a time step tsel
         #Categories are based on the domain intervals keys
         
-        paths, names,pts0 = self._eval_particles_selection(selected_name=selected_name,selection_name=selection_name,get_selection=True)
+        paths, names,pts0 = self._eval_particles_selection(source_name=source_name,target_name=target_name,get_selection=True)
         source_path, target_path = paths
-        selected_name, selection_name = names
+        source_name, target_name = names
         pts = pts0.copy()
         
         if tsel is None: tsel = 0
@@ -633,7 +743,7 @@ class MandyocScen:
         except: field_name = 'domain'
         del domain_intervals['field_name']
         
-        typename = type(list(domain_intervals.keys())[1])
+        typename = type(list(domain_intervals.keys())[0])
         if typename is str: typename='U256'
         
         if field_name in pts:
@@ -656,7 +766,7 @@ class MandyocScen:
             ids_in_domain = snapshot.id.values[mask_combined]
             pts[field_name] = xr.where(pts.id.isin(ids_in_domain), dom,  pts[field_name])
         
-        target_path = f'/particles/{selection_name}'
+        target_path = f'/particles/{target_name}'
         self.DTree[target_path] = pts
         
         pts[field_name].attrs['reference timestep'] = f'{tsel}myr'
@@ -665,20 +775,54 @@ class MandyocScen:
         
         return self
 
-    def fieldToParticle(self, variable, selected_name='', selection_name='', method='linear'):
+    def fieldToParticle(self, variable:str, source_name:str='', method:str='linear'):
         """
-        [ongoing]
+        Interpolates an Eulerian mesh field onto Lagrangian particle trajectories.
+
+        This method extracts a specified spatial field from the original mesh 
+        node (`self.DTree.mesh.original`) and interpolates its values at the 
+        spatiotemporal coordinates (`x`, `z`, `time`) of the given particles. 
+        The resulting interpolated variable is then appended directly to the 
+        particle dataset.
+
+        Parameters
+        ----------
+        variable : str
+            The name of the variable from the Eulerian mesh to interpolate 
+            (e.g., 'temperature', 'pressure').
+        source_name : str, optional
+            The name of the selected particles to update (e.g., 
+            'original', 'selected', etc). If left empty, the internal evaluation 
+            will select 'original'.
+            
+            Default is `''`.
+        method : str, optional
+            The interpolation method to be used by `xarray.Dataset.interp`. 
+            Common options include 'linear' and 'nearest'.
+            
+            Default is `'linear'`.
+
+        Returns
+        -------
+        MandyocScen
+            Returns the class instance (`self`) to allow for method chaining.
+
+        Notes
+        -----
+        **Tree Mutation:** This method modifies the `DataTree` in-place by 
+        assigning the newly interpolated variable to the dataset located at 
+        the evaluated `source_path` node.
+        
+        **Memory Management:** The method explicitly deletes temporary datasets 
+        and triggers garbage collection (`gc.collect()`) to prevent memory spikes 
+        during interpolation.
         """
-        paths, names,pts0 = self._eval_particles_selection(selected_name=selected_name,selection_name=selection_name,get_selection=True)
-        source_path, target_path = paths
-        selected_name, selection_name = names
+        paths, _, pts0 = self._eval_particles_selection(source_name=source_name,target_name='',get_selection=True)
+        source_path, _ = paths
+
         pts = pts0.copy()
 
         field = self.DTree.mesh.original[variable]
-        
-        #if not isinstance(variables, (list, tuple, np.ndarray)): variables = [variable]
-        
-        #components = list(field.data_vars)
         
         field_interpolated = field.interp(
             x=pts.x, 
@@ -687,9 +831,9 @@ class MandyocScen:
             method=method
         )
     
-        pts[variable] = field_interpolated.drop_vars(['x', 'z']).transpose('id', 'time')
+        self.DTree[source_path]=self.DTree[source_path].assign({variable:field_interpolated})
 
-        self.DTree[source_path][variable] = pts
-
+        del pts, field_interpolated, pts0
         gc.collect()
+
         return self

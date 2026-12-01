@@ -99,14 +99,14 @@ def test_select_particles_by_lithology_with_default_names(scenario):
 
 
 def test_select_particles_by_coordinates(scenario):
-    scenario.selectParticles_bycoords(xlim=[4e5, 8e5], selection_name="center")
+    scenario.selectParticles_bycoords(xlim=[4e5, 8e5], target_name="center")
     x = scenario.DTree["/particles/center"].x.isel(time=0).values
     assert x.size > 0 and x.min() >= 4e5 and x.max() <= 8e5
 
 
 def test_chained_selections(scenario):
-    scenario.selectParticles_bycoords(xlim=[4e5, 8e5], selection_name="center")
-    scenario.selectParticles_bylithology([1], selected_name="center", selection_name="center_1")
+    scenario.selectParticles_bycoords(xlim=[4e5, 8e5], target_name="center")
+    scenario.selectParticles_bylithology([1], source_name="center", target_name="center_1")
     n_center = scenario.DTree["/particles/center"].sizes["id"]
     n_center_1 = scenario.DTree["/particles/center_1"].sizes["id"]
     assert 0 < n_center_1 < n_center

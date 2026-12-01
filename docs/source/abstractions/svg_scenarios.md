@@ -230,10 +230,13 @@ flowchart LR
 
 ## 5. 3D scenarios: the map view (proposal)
 
-> **Status: interfaces only.** `tapioca.inputs.svg.map_view` reads the map view and writes the `interfaces.txt` of a
-> 3D scenario and its numerical setup figures (`tapioca-svg-interfaces`). `SVGScenario` (`tapioca-svg`) still builds
-> only 2D scenarios and refuses a 3D SVG, unless `section=True` (its cross-section at y = 0): the 3D temperature,
-> velocity and `param.txt` need the generic builders.
+> **Status:** `tapioca-svg` writes all the input files of a 3D scenario (`map_view.write_scenario_3d`, for Mandyoc
+> with `dimensions = 3`, e.g. mandyocjll): the cross-section at y = 0 is built as a 2D scenario
+> (`SVGScenario(section=True)`), its temperature and velocity are extruded along y (vy = 0), `param.txt` gets
+> `dimensions = 3`, `ny`, `ly` and free slip on the front and back faces, and `interfaces.txt` is the 3D one. The
+> layers of zero thickness of the cross-section (basalt of `magmatism_extraction`, sediments of `sediment_layer`,
+> water) are added to the 3D stack with their IDs. `--dy` changes the resolution along y. `tapioca-svg-interfaces`
+> writes only the `interfaces.txt` and the figures. The temperature and the velocity do not change along y.
 > Example: `examples/svg_scenarios_3d/rifting_offset_seeds/rifting_offset_seeds.svg`.
 
 A 3D scenario is drawn as a 2D scenario plus, when needed, a **map view** of the domain. Without the map view, the
@@ -300,6 +303,12 @@ flowchart LR
     under the body at its new depth.
 *   **Several shapes with the same label:** the footprint is their union (e.g. overlapping rift segments). Where the
     footprint covers more than one interval at a given y, each interval gets the profile.
+*   **Footprint short of a side:** a footprint whose south (north) end is within 2% of Ly (`FULL_WIDTH_TOL`) of
+    the south (north) side of the domain reaches that side, with a message, as the layers drawn a little short of
+    the sides of the cross-section are stretched to them: the rows of nodes between its end and the side take the x
+    interval of its last row. A seed rotated in Inkscape, whose ends are oblique, still goes from y = 0 to Ly.
+*   **Lines:** a shape without fill and with a stroke (a line drawn with the pen of Inkscape) is the band of its
+    stroke: the footprint has the width of the stroke.
 *   **No footprint:** the body is extruded along the whole y (the 2D scenario, unchanged).
 *   **Bodies only:** only units that do not cover the whole width of the cross-section may have a footprint. A
     continuous layer (e.g. `upper_crust`) in the map view raises `SVGInputError`; changes of the continuous layers

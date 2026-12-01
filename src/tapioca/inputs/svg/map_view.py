@@ -35,12 +35,14 @@ from matplotlib.patches import Patch
 import svgelements as se
 
 from ..checks import SVGInputError
-from .reader import (SVG_NS, INKSCAPE_LABEL, SHAPE_TAGS, MAP_LABEL, SAMPLING, layers_from_svg, layer_indices,
+from .reader import read_setup
+from .reader import (SVG_NS, INKSCAPE_LABEL, SHAPE_TAGS, MAP_LABEL, SAMPLING, FULL_WIDTH_TOL, layers_from_svg,
+                     layer_indices,
                      layer_material, map_elements, parse_thickness, path_contains, shape_to_mplpath, unit_layer,
                      column_runs, stack_from_columns)
 
 __all__ = ["PLAN_LABEL", "MAP_KEYS", "has_map_view", "read_map", "Layers3D", "layers3d_from_svg",
-           "write_interfaces_3d", "plot_setup_3d", "plot_map_view"]
+           "write_interfaces_3d", "plot_setup_3d", "plot_map_view", "write_scenario_3d"]
 
 PLAN_LABEL = "plan"  # label of the rectangle of the map view mapped to the domain in (x, y)
 FRAME_2D = 0.88  # width of the domain in the image of the numerical setup of a cross-section (fraction of its width)
@@ -73,11 +75,16 @@ def _parse_map_description(text, where):
     return values
 
 
-def read_map(svg_file, Lx, Ly):
+def read_map(svg_file, Lx, Ly, full_length_tol=FULL_WIDTH_TOL, verbose=True):
     '''
     Read the map view of a 3D scenario.
     Return a list of footprints, one per shape of the map view (document order), as dicts with label, id,
     path (matplotlib Path in model coordinates, x and y in m), depth and h (m, or None).
+
+    A footprint whose south (north) end is within full_length_tol * Ly of the south (north) side of the domain
+    reaches that side (keys to_south and to_north; see layers3d_from_svg), as the layers drawn across the
+    cross-section are stretched to its sides (see reader.rasterize): a seed drawn (or rotated) a little short of a
+    side of the domain still reaches it. 0 turns this off.
     '''
     root = ET.parse(svg_file).getroot()
     in_map = map_elements(root)
@@ -118,9 +125,40 @@ def read_map(svg_file, Lx, Ly):
         verts = mpath.vertices.copy()
         verts[:, 0] = (verts[:, 0] - x0) / (x1 - x0) * Lx
         verts[:, 1] = (y1 - verts[:, 1]) / (y1 - y0) * Ly  # the SVG y axis grows downwards; y = 0 at the bottom
+        # a line (no fill, with a stroke, e.g. a seed drawn with the pen of Inkscape): the band of the stroke
+        if (el.fill is None or el.fill.value is None) and el.stroke is not None and el.stroke.value is not None:
+            width = float(el.implicit_stroke_width or 0.0) / (x1 - x0) * Lx  # [m]
+            if width <= 0:
+                raise SVGInputError(f"Shape '{meta[el.id]['label']}' of the map view (id={el.id}) is a line without "
+                                    f"width: give it a stroke width (the width of the body) or a fill.")
+            mpath = _stroke_band(MplPath(verts, mpath.codes), width)
+            verts = mpath.vertices.copy()
+        # footprint drawn a little short of the south or north side (e.g. a rotated seed, whose ends are oblique):
+        # it reaches that side
+        tol = full_length_tol * Ly
+        ymin, ymax = verts[:, 1].min(), verts[:, 1].max()
+        to_south, to_north = 0.0 < ymin <= tol, Ly - tol <= ymax < Ly
+        if verbose and (to_south or to_north):
+            ends = [f"{side} side (drawn up to y = {value / 1e3:.1f} km)"
+                    for side, value, flag in (("south", ymin, to_south), ("north", ymax, to_north)) if flag]
+            print(f"Footprint of '{meta[el.id]['label']}' (id={el.id}) extended along y to the {' and '.join(ends)}")
         fill_rule = str(el.values.get("fill-rule", "nonzero")).strip().lower()
-        footprints.append(dict(meta[el.id], path=MplPath(verts, mpath.codes), fill_rule=fill_rule))
+        footprints.append(dict(meta[el.id], path=MplPath(verts, mpath.codes), fill_rule=fill_rule if fill_rule else "nonzero",
+                               to_south=bool(to_south), to_north=bool(to_north)))
     return footprints
+
+
+def _stroke_band(mpath, width):
+    '''
+    Band of width [m] around the lines of a matplotlib Path (the stroke of a line in Inkscape, with butt caps and
+    miter joins), as a matplotlib Path with one closed polygon per band.
+    '''
+    from shapely.geometry import LineString
+    from shapely.ops import unary_union
+    lines = [LineString(p) for p in mpath.to_polygons(closed_only=False) if len(p) >= 2]
+    band = unary_union([line.buffer(width / 2, cap_style="flat", join_style="mitre", mitre_limit=5.0) for line in lines])
+    polygons = list(getattr(band, "geoms", [band]))
+    return MplPath.make_compound_path(*[MplPath(np.asarray(poly.exterior.coords), closed=True) for poly in polygons])
 
 
 class Layers3D:
@@ -217,7 +255,7 @@ def layers3d_from_svg(svg_file, setup, sampling=None, min_thickness=None, verbos
     x = np.linspace(0, Lx, Nx)
     y = np.linspace(0, Ly, Ny)
 
-    footprints = read_map(svg_file, Lx, Ly)
+    footprints = read_map(svg_file, Lx, Ly, verbose=verbose)
     section = layers_from_svg(svg_file, Lx, Lz, Nx, dz=sampling, setup_id=setup["id"], min_thickness=min_thickness,
                               verbose=verbose)
     labels_section = [layer.layer_label for layer in section]
@@ -280,7 +318,14 @@ def layers3d_from_svg(svg_file, setup, sampling=None, min_thickness=None, verbos
     pts = np.column_stack([np.where(XX.ravel() >= Lx, XX.ravel() - ex, XX.ravel() + ex),
                            np.where(YY.ravel() >= Ly, YY.ravel() - ey, YY.ravel() + ey)])
     for fp in footprints:
-        fp["mask"] = path_contains(fp["path"], pts, fp["fill_rule"]).reshape(Ny, Nx)
+        fp["mask"] = mask = path_contains(fp["path"], pts, fp["fill_rule"]).reshape(Ny, Nx)
+        # footprint that reaches a side (read_map): the rows between its end and that side take the x interval of its
+        # last row, as fill_gaps fills the gaps of the cross-section
+        rows = np.nonzero(mask.any(axis=1))[0]
+        if rows.size and fp["to_south"]:
+            mask[:rows[0]] = mask[rows[0]]
+        if rows.size and fp["to_north"]:
+            mask[rows[-1] + 1:] = mask[rows[-1]]
 
     warned = set()
     for fp in footprints:
@@ -636,3 +681,173 @@ def _surface_depth(model):
     '''Depth of the surface [km] (base of the sticky air when the top layer is air, else 0).'''
     top = model.layers[-1]
     return float(np.median(top.interface)) / 1e3 if top.rheology_name == "air" else 0.0
+
+
+def _add_zero_layers(model, scenario):
+    '''
+    Add to the 3D stack (model.layers) the layers that SVGScenario added to the stack of the cross-section
+    (scenario.layers) with zero thickness, at the top of the solid layers (basalt, sediments, water, zero air). The
+    stacks are aligned from the top: the top layers of the cross-section are the same in 2D and 3D (the bodies of
+    the map view are below them). Return a function from the ID of a layer of scenario.layers, at or above the
+    layers added, to its ID in the 3D stack.
+    '''
+    L, S, S3 = scenario.layers, model.section, model.layers
+    common = 0  # top layers that are the same in the 2D and 3D stacks of the cross-section
+    while common < min(len(S), len(S3)) and S[-1 - common].layer_label == S3[-1 - common].layer_label:
+        common += 1
+    added = len(L) - len(S)
+    top = []      # 3D layers from the top
+    ids = {}      # ID in scenario.layers -> position in top
+    i, j, found = len(L) - 1, 0, 0
+    while found < added:
+        if i < 0:
+            raise SVGInputError("Could not place the layers of zero thickness of the cross-section in the 3D stack.")
+        if j < len(S) and L[i].layer_label == S[-1 - j].layer_label:
+            if j >= common:
+                raise SVGInputError(f"A layer of zero thickness ('{L[i + 1].layer_label}') is added below a body of the "
+                                    f"map view; this is not supported in 3D scenarios.")
+            top.append(S3[-1 - j])
+            j += 1
+        else:
+            layer = copy.copy(L[i])
+            # zero thickness: its base is the base of the layer above it
+            layer.interface = top[-1].interface.copy() if top else np.zeros((model.Ny, model.Nx))
+            layer.base_depth = layer.interface.max()
+            top.append(layer)
+            found += 1
+        ids[i] = len(top) - 1
+        i -= 1
+    model.layers = S3[:len(S3) - j] + top[::-1]
+    n = len(model.layers)
+
+    def index_3d(i):
+        if i in ids:
+            return n - 1 - ids[i]
+        if len(L) - 1 - i < len(S) and S[len(S) - (len(L) - i)].layer_label == S3[len(S3) - (len(L) - i)].layer_label \
+                and len(L) - i <= common + added:
+            return i + len(S3) - len(S)
+        raise SVGInputError(f"Layer {i} ('{L[i].layer_label}') of the cross-section has no ID in the 3D stack.")
+    return index_3d
+
+
+def _write_column(fname, values, header):
+    '''Write an ASCII field of Mandyoc: 4 header lines and one value per line (fast for millions of nodes).'''
+    with open(fname, "w") as f:
+        f.write("".join(f"# {h}\n" for h in header))
+        np.asarray(values, dtype=float).tofile(f, sep="\n", format="%.10e")
+        f.write("\n")
+
+
+def write_scenario_3d(svg_file, output_dir=".", plots=True, scripts=True, system=None, ncores=None,
+                      mandyoc_options="", post_processing=True, zip_inputs=True, job_name=None, mail_user=None,
+                      qos=None, time_limit=None, scenario=None, dy=None, verbose=True, **params):
+    '''
+    Write the input files of a 3D scenario (cross-section and map view) for Mandyoc with dimensions = 3 (mandyocjll
+    or the C++ Mandyoc): the cross-section at y = 0 is built as a 2D scenario (SVGScenario with section=True, or the
+    given scenario), whose files are written by SVGScenario.write_all, and then the files that change in 3D are
+    replaced:
+
+      - interfaces.txt: the interfaces z(x, y) of layers3d_from_svg (write_interfaces_3d);
+      - input_temperature_0.txt: the initial temperature of the cross-section, extruded along y;
+      - input_velocity_0.txt: the velocity of the cross-section (vx, vz), extruded along y, with vy = 0;
+      - param.txt: dimensions = 3, ny, ly and n_interfaces of the 3D stack; the front (y = 0) and back (y = Ly)
+        faces with free slip (normal velocity fixed, tangential free) and the temperature condition of the left
+        and right sides.
+
+    The nodes of the ASCII fields follow Mandyoc: x first, then y, then z (node (k * Ny + j) * Nx + i). The
+    temperature and the velocity do not depend on y: the lithosphere of a 3D scenario is the one of its
+    cross-section (only the bodies of the map view change along y). vel_bc.txt and velz_bc.txt (2D) are removed.
+    The layers of zero thickness that SVGScenario adds at the top of the solid layers (the basalt of
+    magmatism_extraction, the layers of sediments of sediment_layer, the water of water_layer) are added to the 3D
+    stack at the same place, and their IDs in param.txt (magmatic_layer, water_interface) and in the files of the
+    surface processes (sediment_layers.txt, SP_vc.txt) are those of the 3D stack.
+    The figures are numerical_setup.png (plot_setup_3d), numerical_setup_map.png (plot_map_view) and
+    initial_temperature.png (the cross-section). dy [km] replaces the resolution along y of the setup shape.
+    Keyword arguments change parameters of param.txt, as in write_all.
+    '''
+    import os
+    from .scenario import SVGScenario
+    if scenario is None:
+        scenario = SVGScenario(svg_file, section=True, verbose=verbose)
+    if scenario.refine_x or scenario.refine_z:
+        raise SVGInputError("refine_x and refine_z are not supported in 3D scenarios yet: use a uniform mesh.")
+    setup = read_setup(svg_file)
+    setup.update(Nx=scenario.Nx, Nz=scenario.Nz)
+    if dy:
+        from .reader import points_from_spacing
+        setup["Ny"] = points_from_spacing(setup["Ly"], dy * 1e3, "dy")
+    model = layers3d_from_svg(svg_file, setup, sampling=scenario.sampling, verbose=verbose)
+    index_3d = _add_zero_layers(model, scenario)
+    Nx, Ny, Nz = model.Nx, model.Ny, scenario.Nz
+    path = lambda fname: os.path.join(output_dir, fname)
+
+    scenario.write_all(output_dir, plots=False, scripts=scripts, system=system, ncores=ncores,
+                       mandyoc_options=mandyoc_options, post_processing=post_processing, zip_inputs=False,
+                       job_name=job_name, mail_user=mail_user, qos=qos, time_limit=time_limit, **params)
+    # files of the surface processes with the IDs of the 3D stack (the attributes are restored for the figures)
+    saved = scenario.sediment_layers, scenario.water_layer
+    scenario.sediment_layers = [index_3d(i) for i in scenario.sediment_layers]
+    scenario.water_layer = None if scenario.water_layer is None else index_3d(scenario.water_layer)
+    for c in scenario.time_conditions():
+        if c.param != "scale_bcv":
+            c.write(output_dir)
+    scenario.sediment_layers, scenario.water_layer = saved
+
+    write_interfaces_3d(model, path("interfaces.txt"), seed_label=scenario.seed_label)
+    # temperature and velocity of the cross-section (node k * Nx + i), extruded along y
+    T2 = np.loadtxt(path("input_temperature_0.txt")).reshape(Nz, Nx)
+    _write_column(path("input_temperature_0.txt"), np.repeat(T2[:, None, :], Ny, axis=1).ravel(), ("T1", "T2", "T3", "T4"))
+    if os.path.exists(path("input_velocity_0.txt")):
+        V2 = np.loadtxt(path("input_velocity_0.txt")).reshape(Nz, Nx, 2)
+        V3 = np.zeros((Nz, Ny, Nx, 3))
+        V3[..., 0] = V2[:, None, :, 0]
+        V3[..., 2] = V2[:, None, :, 1]
+        _write_column(path("input_velocity_0.txt"), V3.ravel(), ("v1", "v2", "v3", "v4"))
+    for fname in ("vel_bc.txt", "velz_bc.txt"):
+        if os.path.exists(path(fname)):
+            os.remove(path(fname))
+
+    # param.txt: the grid of 3D and the conditions of the front and back faces
+    lines = open(path("param.txt")).read().splitlines()
+    values = {}
+    for line in lines:
+        if "=" in line and not line.lstrip().startswith("#"):
+            key, value = (s.strip() for s in line.split("#")[0].split("=", 1))
+            values[key] = value
+    width = max(len(line.split("=")[0]) for line in lines if "=" in line)
+    changed = {"dimensions": "3", "ny": str(Ny), "ly": f"{model.Ly:g}", "n_interfaces": str(len(model.layers) - 1)}
+    for key in ("magmatic_layer", "water_interface"):  # IDs of layers of the 2D stack
+        if key in values:
+            changed[key] = str(index_3d(int(values[key])))
+    side_temperature = values.get("left_temperature", "fixed")
+    added = {"front_normal_velocity": "fixed", "front_tangential_velocity": "free",
+             "back_normal_velocity": "fixed", "back_tangential_velocity": "free",
+             "front_temperature": side_temperature, "back_temperature": side_temperature}
+    out = []
+    for line in lines:
+        key = line.split("=")[0].strip() if "=" in line else None
+        if key in changed:
+            line = f"{key:<{width}}= {changed.pop(key)} "
+        out.append(line)
+    for key, value in {**changed, **{k: v for k, v in added.items() if k not in values}}.items():
+        out.append(f"{key:<{width}}= {value} ")
+    with open(path("param.txt"), "w") as f:
+        f.write("\n".join(out) + "\n")
+
+    if plots:
+        scenario.plot_temperature(path("initial_temperature.png"))
+        plot_setup_3d(model, path("numerical_setup.png"), scenario=scenario)
+        plot_map_view(model, path("numerical_setup_map.png"))
+
+    name = os.path.basename(os.path.abspath(output_dir))
+    with open(path(f"infos_{name}.txt"), "a") as f:
+        f.write(f"3D scenario (map view): Ly = {model.Ly / 1e3:g} km, Ny = {Ny} (dy = {model.Ly / (Ny - 1) / 1e3:g} km), "
+                f"{Nx} x {Ny} x {Nz} = {Nx * Ny * Nz} nodes, n_interfaces = {len(model.layers) - 1}\n")
+        for fp in model.footprints:
+            extra = ", ".join(f"{k} = {fp[k] / 1e3:g} km" for k in MAP_KEYS if fp[k] is not None)
+            f.write(f"Footprint of {fp['label']} (id={fp['id']}): {fp['mask'].sum()} nodes{', ' + extra if extra else ''}\n")
+    if zip_inputs:
+        scenario.zip_inputs(output_dir)
+    if verbose:
+        print(f"3D scenario: {Nx} x {Ny} x {Nz} nodes, n_interfaces = {len(model.layers) - 1}; files in {output_dir}")
+    return model

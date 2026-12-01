@@ -1162,7 +1162,7 @@ class SVGScenario(SVGChecks, VerboseExtension):
     def write_scripts(self, output_dir='.', system=None, ncores=None, mandyoc_options='',
                       petsc_dir=None, petsc_arch=None, mandyoc=None, post_processing=True,
                       tapioca_dir=None, post_processing_dir=None, petsc_env=PETSC_ENV, job_name=None, mail_user=None,
-                      code=None, mandyocjll=None):
+                      code=None, mandyocjll=None, qos=None, time_limit=None):
         '''
         Write the scripts of the scenario in output_dir:
           - run_linux.sh or run_mac.sh: runs Mandyoc with mpirun of PETSc (run_mac.sh first looks for the PETSc
@@ -1189,6 +1189,9 @@ class SVGScenario(SVGChecks, VerboseExtension):
         ncores : int, optional
             Number of MPI processes. Default: number of cores of this computer (hypatia: HYPATIA['ncores'],
             and SLURM_NTASKS when the job runs).
+        qos, time_limit : str, optional
+            Hypatia: quality of service and time limit of the SLURM job (e.g. 'qos_node_long' and '7-00:00:00').
+            Default: HYPATIA['qos'] and HYPATIA['time'].
         mandyoc_options : str, optional
             Command line options of Mandyoc (e.g. '-seed 0,5,8 -strain_seed 0.0,1.0,1.0').
         petsc_dir, petsc_arch, mandyoc : str, optional
@@ -1278,7 +1281,7 @@ class SVGScenario(SVGChecks, VerboseExtension):
                 job_name = f"svg-{os.path.basename(os.path.abspath(output_dir))}"
             sbatch_mail = (f"#SBATCH --mail-type=BEGIN,END,FAIL\n#SBATCH --mail-user={mail_user}\n" if(mail_user) else '')
             run = run.replace('@CONDA@', HYPATIA_CONDA_SCRIPT if(post_processing) else '')
-            for key, value in [('SBATCH_MAIL', sbatch_mail), ('QOS', HYPATIA['qos']), ('TIME', HYPATIA['time']),
+            for key, value in [('SBATCH_MAIL', sbatch_mail), ('QOS', qos or HYPATIA['qos']), ('TIME', time_limit or HYPATIA['time']),
                                ('JOB_NAME', job_name), ('CONDA_ENV', HYPATIA['conda_env']),
                                ('MODULES', '\n'.join(f'module load {module}' for module in HYPATIA['modules']))]:
                 run = run.replace(f'@{key}@', str(value))
@@ -1307,7 +1310,8 @@ class SVGScenario(SVGChecks, VerboseExtension):
         return found
 
     def write_all(self, output_dir='.', plots=True, copy_svg=True, scripts=True, system=None, ncores=None,
-                  mandyoc_options='', post_processing=True, zip_inputs=True, job_name=None, mail_user=None, **params):
+                  mandyoc_options='', post_processing=True, zip_inputs=True, job_name=None, mail_user=None, qos=None,
+                  time_limit=None, **params):
         '''
         Write the input files of Mandyoc in output_dir: interfaces.txt, param.txt, input_temperature_0.txt,
         input_velocity_0.txt, vel_bc.txt, velz_bc.txt and scale_bcv.txt (accordion), SP_vc.txt (sedimentation) and
@@ -1382,7 +1386,8 @@ class SVGScenario(SVGChecks, VerboseExtension):
 
         if(scripts):
             self.write_scripts(output_dir, system=system, ncores=ncores, mandyoc_options=mandyoc_options,
-                               post_processing=post_processing, job_name=job_name, mail_user=mail_user)
+                               post_processing=post_processing, job_name=job_name, mail_user=mail_user, qos=qos,
+                               time_limit=time_limit)
 
         if(plots):
             self.plot_temperature(path('initial_temperature.png'))

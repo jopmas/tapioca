@@ -459,8 +459,11 @@ def unit_layer(svg_file, label, Nx):
 
 
 def shape_to_mplpath(shape, n_curve=32):
-    '''Convert an svgelements shape (already transformed) into a matplotlib Path.'''
-    path = se.Path(shape)
+    '''Convert an svgelements shape into a matplotlib Path, with its whole transform applied.'''
+    ## FIX (Claude): SVG.parse(reify=True) applies only the scale and the translation of the transform to a rect or an
+    ## ellipse; a rotation or a skew (e.g. a rect rotated in Inkscape, transform="matrix(...)") stays in
+    ## shape.transform, which se.Path(shape) ignores. abs() applies the whole transform (identity when reified).
+    path = abs(se.Path(shape))
     verts, codes = [], []
     for seg in path:
         if isinstance(seg, se.Move):

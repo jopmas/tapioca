@@ -19,11 +19,13 @@ options also accept underscores (--heat_capacity), and a value after a space or 
 '''
 
 import argparse
+import os
 import sys
 
 from .reader import SVGInputError
 from ._variables import CODES, REGIMES, SYSTEMS, SP_MODES, SP_FORMATS
 from .scenario import SVGScenario
+from .map_view import has_map_view, write_scenario_3d
 
 __all__ = ["main"]
 
@@ -112,6 +114,9 @@ def main(argv=None):
                                                           'cluster of the group (default: the system that runs tapioca)')
     parser.add_argument('--ncores', type=int, help='number of MPI processes in the run script (default: number of cores of this '
                                                    'computer; 48 on hypatia)')
+    parser.add_argument('--qos', help='quality of service of the SLURM job on hypatia (default: qos_mid_cpu_long)')
+    parser.add_argument('--time-limit', help='time limit of the SLURM job on hypatia, e.g. 7-00:00:00 (default: 5-00:00:00)')
+    parser.add_argument('--dy', type=float, help='3D scenarios: resolution along y [km] (default: from the setup shape of the SVG)')
     parser.add_argument('--job-name', help='name of the SLURM job on hypatia (default: svg-<folder>)')
     parser.add_argument('--mail-user', help='e-mail that receives the messages of the SLURM job on hypatia (default: '
                                             'TAPIOCA_MAIL_USER of the environment, or no messages)')
@@ -123,7 +128,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     try:
-        scenario = SVGScenario(args.svg_file, dx=args.dx, dz=args.dz, regime=args.regime, velocity=args.velocity,
+        #3D scenario: its cross-section at y = 0, then the 3D files (a missing file is reported by SVGScenario)
+        three_d = os.path.isfile(args.svg_file) and has_map_view(args.svg_file)
+        scenario = SVGScenario(args.svg_file, section=three_d, dx=args.dx, dz=args.dz, regime=args.regime, velocity=args.velocity,
                                moving_boundary=args.moving_boundary, quiescence_time=args.quiescence_time,
                                time_max=args.time_max, ti_convergence=args.ti_convergence,
                                ti_quiescence=args.ti_quiescence, quiescence_scale=args.quiescence_scale,
@@ -143,10 +150,14 @@ def main(argv=None):
                                dt_sed=args.dt_sed, sedimentation_rate=args.sedimentation_rate, Ld=args.Ld,
                                base_level=args.base_level,
                                min_thickness=args.min_thickness, sampling=args.sampling)
-        scenario.write_all(args.output_dir, plots=not args.no_plots, scripts=not args.no_scripts, system=args.system,
-                           ncores=args.ncores, mandyoc_options=args.mandyoc_options,
-                           post_processing=not args.no_post_processing, zip_inputs=not args.no_zip,
-                           job_name=args.job_name, mail_user=args.mail_user)
+        options = dict(plots=not args.no_plots, scripts=not args.no_scripts, system=args.system,
+                       ncores=args.ncores, mandyoc_options=args.mandyoc_options,
+                       post_processing=not args.no_post_processing, zip_inputs=not args.no_zip,
+                       job_name=args.job_name, mail_user=args.mail_user, qos=args.qos, time_limit=args.time_limit)
+        if three_d:
+            write_scenario_3d(args.svg_file, args.output_dir, scenario=scenario, dy=args.dy, **options)
+        else:
+            scenario.write_all(args.output_dir, **options)
     except SVGInputError as err:
         sys.exit(f"Error: {err}")
 

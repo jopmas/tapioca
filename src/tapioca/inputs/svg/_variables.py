@@ -210,9 +210,18 @@ MANDYOC_OPTIONS="@MANDYOC_OPTIONS@"
 # One OpenMP (BLAS) thread per MPI process: more threads compete for the cores (5x slower with the PETSc of conda)
 export OMP_NUM_THREADS=${OMP_NUM_THREADS:-1}
 
+# Restart: if the folder has a checkpoint (snapshot_interval in param.txt), continue from the latest one and append
+# to FD.out; run the script again (sbatch run_hypatia.sh) after the time limit (time_max and step_max may be changed)
+TEE=""
+if ls -d checkpoint_* > /dev/null 2>&1; then
+    MANDYOC_OPTIONS="$MANDYOC_OPTIONS -restart last"
+    TEE="-a"
+    echo "restart from the latest checkpoint: $(ls -d checkpoint_* | sort -t_ -k2 -n | tail -1)"
+fi
+
 # Stops here, without the post-processing, if the run fails
 set -o pipefail
-@LAUNCHER@"$MANDYOCJLL" -n $NUMBER_OF_CORES $MANDYOC_OPTIONS 2>&1 | tee FD.out || exit 1
+@LAUNCHER@"$MANDYOCJLL" -n $NUMBER_OF_CORES $MANDYOC_OPTIONS 2>&1 | tee $TEE FD.out || exit 1
 '''
 MANDYOCJLL_RUN_SCRIPT = '''#!/usr/bin/env bash
 # Runs mandyocjll (Mandyoc in Julia), which writes one .zarr per variable. Created by tapioca.

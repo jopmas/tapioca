@@ -176,3 +176,84 @@ def test_scenario_of_the_section():
         scenario = SVGScenario(OFFSET_SEEDS, section=True, verbose=False)
     labels = [layer.layer_label for layer in scenario.layers]
     assert labels.count("weak_seed") == 1 and "plan" not in labels
+
+
+def test_rotated_footprint(tmp_path):
+    '''A shape rotated in Inkscape (transform="rotate(...)" or matrix) keeps its rotation in the map view.'''
+    svg = _svg(tmp_path, '<rect id="s1" inkscape:label="weak_seed" x="390" y="-100" width="20" height="600" '
+                         'transform="rotate(-20 400 200)"/>')
+    model = _model(svg, Nx=161, Ny=41)
+    # the axis of the seed crosses y = 200 km at x = 400 km; rotate(-20) is anticlockwise on the screen (the y axis of
+    # the SVG grows downwards), so the seed moves west to the north (tan 20 = 0.36)
+    assert _seed(model, 400, 200) == (20.0, 25.0)
+    assert _seed(model, 400 - 0.364 * 150, 350) == (20.0, 25.0)
+    top, bottom = _seed(model, 400, 350)
+    assert top == bottom
+
+
+def test_footprint_reaches_the_sides(tmp_path):
+    '''A footprint that ends within 2% of Ly of a side of the domain reaches it; one that ends farther does not.'''
+    # map view: 400 km in y; seed 1 from y = 5 to 395 km (reaches both sides), seed 2 from y = 50 km to the north
+    svg = _svg(tmp_path, '<rect id="s1" inkscape:label="weak_seed" x="380" y="5" width="20" height="390"/>'
+                         '<rect id="s2" inkscape:label="weak_seed" x="600" y="0" width="20" height="350"/>')
+    model = _model(svg, Nx=161, Ny=41)
+    assert _seed(model, 385, 0) == (20.0, 25.0) and _seed(model, 385, 400) == (20.0, 25.0)
+    assert _seed(model, 605, 400) == (20.0, 25.0)
+    top, bottom = _seed(model, 605, 0)  # 50 km from the south side: not extended
+    assert top == bottom
+
+
+def test_stroked_line_is_a_band(tmp_path):
+    '''A line without fill, with a stroke (the pen of Inkscape), is a band of the width of the stroke.'''
+    svg = _svg(tmp_path, '<path id="l1" inkscape:label="weak_seed" d="M 300 0 L 300 200 L 500 400" '
+                         'style="fill:none;stroke:#000;stroke-width:20"/>')
+    model = _model(svg, Nx=161, Ny=41)
+    assert _seed(model, 300, 300) == (20.0, 25.0)  # first segment, x = 290-310 km
+    top, bottom = _seed(model, 330, 300)          # outside the band
+    assert top == bottom
+    assert _seed(model, 400, 100) == (20.0, 25.0)  # second segment: y = 300 - x + ... at x = 400 km, y = 100 km
+
+
+def test_write_scenario_3d(tmp_path):
+    '''Files of a 3D scenario: the fields of the cross-section extruded along y and param.txt of 3D.'''
+    from tapioca.inputs.svg import write_scenario_3d
+    svg = _svg(tmp_path, '<rect id="s1" inkscape:label="weak_seed" x="380" y="0" width="20" height="400"/>',
+               setup_extra="Ly = 400 km\ndy = 50 km\nregime = rifting\nvelocity = 1 cm/yr")
+    out = tmp_path / "inputs"
+    with quiet():
+        scenario = SVGScenario(svg, section=True, dx=20, dz=10, asthenosphere_label="mantle", verbose=False)
+        model = write_scenario_3d(svg, out, scenario=scenario, plots=False, scripts=False, zip_inputs=False,
+                                  verbose=False)
+    Nx, Ny, Nz = model.Nx, model.Ny, scenario.Nz
+    params = dict(line.split("#")[0].split("=", 1) for line in (out / "param.txt").read_text().splitlines()
+                  if "=" in line and not line.startswith("#"))
+    params = {k.strip(): v.strip() for k, v in params.items()}
+    assert params["dimensions"] == "3" and int(params["ny"]) == Ny and float(params["ly"]) == 400e3
+    assert int(params["n_interfaces"]) == len(model.layers) - 1
+    assert params["front_normal_velocity"] == "fixed" and params["back_tangential_velocity"] == "free"
+    T = np.loadtxt(out / "input_temperature_0.txt").reshape(Nz, Ny, Nx)
+    assert np.allclose(T, T[:, :1, :])  # the same in every y
+    V = np.loadtxt(out / "input_velocity_0.txt").reshape(Nz, Ny, Nx, 3)
+    assert np.allclose(V[..., 1], 0) and np.abs(V[..., 0]).max() > 0 and np.allclose(V, V[:, :1])
+    assert np.loadtxt(out / "interfaces.txt", skiprows=13).shape == (Nx * Ny, len(model.layers) - 1)
+    assert not (out / "vel_bc.txt").exists()
+
+
+def test_write_scenario_3d_zero_thickness_layers(tmp_path):
+    '''The basalt of magmatism_extraction (zero thickness, top of the solid layers) is in the 3D stack too.'''
+    from tapioca.inputs.svg import write_scenario_3d
+    svg = _svg(tmp_path, '<rect id="s1" inkscape:label="weak_seed" x="380" y="0" width="20" height="400"/>',
+               setup_extra="Ly = 400 km\ndy = 50 km\nregime = rifting\nmagmatism = on\nmagmatism_extraction = on")
+    out = tmp_path / "inputs"
+    with quiet():
+        scenario = SVGScenario(svg, section=True, dx=20, dz=10, asthenosphere_label="mantle", verbose=False)
+        model = write_scenario_3d(svg, out, scenario=scenario, plots=False, scripts=False, zip_inputs=False,
+                                  verbose=False)
+    labels = [layer.layer_label for layer in model.layers]
+    assert labels[-2:] == ["basalt", "air"] and labels.count("weak_seed") == 1
+    basalt = model.layers[-2]
+    assert np.allclose(basalt.interface, model.layers[-1].interface)  # zero thickness
+    params = {k.strip(): v.split("#")[0].strip() for k, v in (line.split("=", 1) for line in
+              (out / "param.txt").read_text().splitlines() if "=" in line and not line.startswith("#"))}
+    assert int(params["magmatic_layer"]) == len(labels) - 2
+    assert int(params["n_interfaces"]) == len(labels) - 1

@@ -473,6 +473,8 @@ def test_run_script_mandyocjll(tmp_path, system, post_processing):
     assert ("caffeinate" in run) == (system == "mac") and ("#SBATCH --ntasks=3" in run) == (system == "hypatia")
     assert ("zarr2nc.py" in run) == post_processing and ("plot_snapshots.py" in run) == post_processing
     assert "bash zipper.sh" in run and "export OMP_NUM_THREADS=${OMP_NUM_THREADS:-1}" in run
+    # restart from the latest checkpoint, appending to FD.out, when the folder has one
+    assert 'MANDYOC_OPTIONS="$MANDYOC_OPTIONS -restart last"' in run and "| tee $TEE FD.out" in run
     assert not (tmp_path / "0_organize_outputs.sh").exists()
     assert '"*.zarr"' in (tmp_path / "zipper.sh").read_text()
     if(shutil.which("bash")):

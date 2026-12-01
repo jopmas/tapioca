@@ -225,3 +225,94 @@ flowchart LR
     same as the one of the preliminary scenario. `profile` (the default) keeps the horizontal mean adapted to the
     lithosphere of each column, for a new scenario drawn on any domain.
 *   **Not kept:** the accumulated strain and the melt of the state.
+
+---
+
+## 5. 3D scenarios: the map view (proposal)
+
+> **Status: proposal.** Not implemented yet. The example
+> `examples/svg_scenarios_3d/rifting_offset_seeds/rifting_offset_seeds.svg` shows the format, but `tapioca-svg`
+> does not read the `map` layer yet.
+
+A 3D scenario is drawn as a 2D scenario plus, when needed, a **map view** of the domain. Without the map view, the
+cross-section is extruded along y. The map view tells where each body (weak seed, basin, plume...) is in (x, y);
+the cross-section keeps giving its material and vertical profile. The cross-section is the cut at y = 0, the
+south face of the block, so what is drawn there is what the domain has at y = 0.
+
+| Drawn in | Gives |
+|---|---|
+| cross-section (`lithologies` layer) | material (description), depth, thickness `h`, shape of the vertical profile |
+| map view (`map` layer) | footprint of the body in (x, y); optionally, the depth and thickness of each shape, which replace the ones of the cross-section |
+
+```mermaid
+flowchart LR
+    SEC["cross-section<br/>body labelled weak_seed:<br/>material, depth, h, profile"]
+    MAP["map view<br/>shapes labelled weak_seed:<br/>footprint in (x, y),<br/>optional depth and h"]
+    COL["each y: the profile is stretched<br/>onto the x-interval(s) of the footprint"]
+    OUT["interfaces z(x, y)"]
+    SEC --> COL
+    MAP --> COL
+    COL --> OUT
+```
+
+### Format
+
+*   **Layer:** an Inkscape layer labelled `map`, apart from `lithologies` and `domain`. It may be drawn anywhere on
+    the canvas (e.g. below the cross-section). The reader of the cross-section ignores it.
+*   **Frame:** a rectangle labelled `plan` in the `map` layer. Its bounding box is mapped to x in [0, Lx] and y in
+    [0, Ly], as the `setup` rectangle is mapped to the cross-section, so the drawing may be scaled (e.g.
+    `scale(0.5)`). The bottom edge of the frame is y = 0 and the top edge is y = Ly (north up).
+*   **Domain:** `Ly` and `dy` go in the description of the `setup` rectangle, with `Lx`, `dx`, `Lz` and `dz`.
+*   **x axis:** the same as the one of the cross-section.
+*   **Cross-section:** the cut at y = 0 (the bottom edge of the frame), as in the following sketch.
+
+```text
+            map view (from above)                 block
+   y = Ly  ┌──────────────────────┐          ┌──────────────────────┐
+           │            ▌         │         ╱                      ╱│
+           │      ▌     ▌         │        ┌──────────────────────┐ │
+           │      ▌               │        │  cross-section       │ │
+   y = 0   └──────────────────────┘        │  = face at y = 0     │╱
+           x = 0               x = Lx      └──────────────────────┘
+```
+
+### Rules
+
+*   **Footprint:** a shape of the map view labelled as a body of the cross-section gives the footprint of that body.
+    At each y, the profile of the body in the cross-section is stretched along x onto the interval covered by the
+    footprint at that y: a rectangular seed stays rectangular, a lens-shaped basin stays lens-shaped, shifted and
+    widened.
+*   **Section and map view agree at y = 0:** when the footprint reaches y = 0, the body drawn in the cross-section
+    should overlap the footprint at y = 0. When it does not, a warning names the body, and the footprint wins.
+    When the footprint does not reach y = 0 (a body that starts further north), the body of the cross-section only
+    gives the profile, as a template, and there is no warning; drawing it outside the domain, with the templates,
+    makes this clear. A template drawn outside the domain has no depth, so each of its shapes in the map view must
+    give `depth` (otherwise `SVGInputError`).
+*   **Depth and thickness of each shape:** the description of a shape of the map view may give
+    `depth = ... km`, the depth of the top of the body below the surface (the top of the solid layers, the base of
+    the sticky air or of the water), and `h = ... km`, its thickness. They hold for the whole shape and replace the
+    values of the cross-section, so two segments of the same seed may be at different depths. Without them, the
+    shape takes the depth and thickness that the body has in the cross-section at y = 0 (after `rescale_thickness`).
+    A body moved to another depth may sit in another host (e.g. a seed raised from the lower to the upper crust):
+    the stack is built from the columns of every (x, y), so it holds both hosts, and the host is the unit painted
+    under the body at its new depth.
+*   **Several shapes with the same label:** the footprint is their union (e.g. overlapping rift segments). Where the
+    footprint covers more than one interval at a given y, each interval gets the profile.
+*   **No footprint:** the body is extruded along the whole y (the 2D scenario, unchanged).
+*   **Bodies only:** only units that do not cover the whole width of the cross-section may have a footprint. A
+    continuous layer (e.g. `upper_crust`) in the map view raises `SVGInputError`; changes of the continuous layers
+    along y are the job of key cross-sections (to be proposed).
+*   **Label without a body in the cross-section:** raises `SVGInputError` naming the label, since there is no
+    vertical profile to place.
+*   **Materials:** the material comes from the cross-section only. The description of a shape of the map view
+    accepts only `depth`, `h` (and later `taper`); any other key raises `SVGInputError`.
+*   **Outside the footprint:** the host of the body (`under`) fills its place, as the zero thickness of the slots
+    of the stack already does.
+*   **Ends of the footprint:** abrupt. An optional `taper = ... km` in the description of a shape of the map view,
+    tapering the thickness at the ends, may be added later.
+
+### Alternative not chosen: mask
+
+The map view could instead be a mask: the body stays where it is in the cross-section and only exists at the
+(x, y) covered by the map view. It is simpler to build, but offset segments would need a seed drawn wide enough to
+cover all of them in the cross-section. The footprint keeps the map view as the only place that gives positions.

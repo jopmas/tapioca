@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>rifting_offset_seeds: prévia 3D</title>
+<style>
+  body { font-family: -apple-system, system-ui, sans-serif; margin: 16px; color: #222; background: #fafafa; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  p { margin: 4px 0 10px; font-size: 13px; color: #555; max-width: 900px; }
+  .row { display: flex; gap: 16px; flex-wrap: wrap; align-items: flex-start; }
+  canvas { background: #fff; border: 1px solid #ddd; border-radius: 6px; }
+  #c3d { cursor: grab; }
+  .ctl { font-size: 13px; margin: 6px 0; }
+  .ctl input[type=range] { width: 260px; vertical-align: middle; }
+  .legend span { display: inline-block; width: 12px; height: 12px; margin: 0 4px 0 10px; vertical-align: middle; border: 1px solid #999; }
+</style>
+</head>
+<body>
+<h1>Semente fraca com dois segmentos deslocados: como a proposta montaria o 3D</h1>
+<p>À esquerda, o domínio em 3D (arraste para girar). As placas pretas são a semente fraca: o mapa dá onde ela está em (x, y). O segmento 1 não tem descrição e usa a profundidade da seção (topo a 29 km da superfície, na crosta inferior). O segmento 2 tem <code>depth = 12 km</code> na descrição e fica mais raso, na crosta superior.
+A seção desenhada no SVG é a face da frente do bloco (y = 0), onde só passa o segmento 1. O plano azul é a seção no y escolhido no controle, e à direita está essa seção, ampliada perto do rift. Ponha o controle em 0 para ver a seção do SVG.</p>
+<div class="ctl">y da seção: <input id="ycut" type="range" min="0" max="600" value="300" step="5"> <b id="yval">300 km</b></div>
+<div class="ctl">exagero vertical: <input id="vex" type="range" min="1" max="6" value="3" step="0.5"> <b id="vexval">3×</b>
+  &nbsp; <label><input id="layers" type="checkbox" checked> mostrar camadas nas faces</label></div>
+<div class="legend" style="font-size:12px">
+  <span style="background:#ffffff"></span>ar <span style="background:#e49c7c"></span>crosta superior <span style="background:#f0d1bc"></span>crosta inferior
+  <span style="background:#9bc29b"></span>manto litosférico <span style="background:#cfe2cd"></span>astenosfera <span style="background:#000"></span>semente fraca
+</div>
+<div class="row">
+  <canvas id="c3d" width="720" height="520"></canvas>
+  <canvas id="c2d" width="470" height="360"></canvas>
+</div>
+<script>
+const Lx = 1600, Ly = 600, Lz = 300;
+// depths (km, down) of the bases of the layers, from the cross-section (h of each unit)
+const LAYERS = [
+  { name: 'air', top: 0, base: 40, color: '#ffffff' },
+  { name: 'upper_crust', top: 40, base: 65, color: '#e49c7c' },
+  { name: 'lower_crust', top: 65, base: 75, color: '#f0d1bc' },
+  { name: 'lithospheric_mantle', top: 75, base: 195, color: '#9bc29b' },
+  { name: 'asthenosphere', top: 195, base: 300, color: '#cfe2cd' },
+];
+// footprints of the map view: x-interval of each segment as a function of y
+const SEGMENTS = [
+  { y0: 0, y1: 340, left: y => 760, width: 20, top: 69, base: 75 },   // depth of the cross-section
+  { y0: 260, y1: 600, left: y => 820 + 40 * (y - 260) / 340, width: 20, top: 52, base: 58 },  // depth = 12 km below the surface (40 km)
+];
+function seedIntervals(y) {
+  return SEGMENTS.filter(s => y >= s.y0 && y <= s.y1).map(s => [s.left(y), s.left(y) + s.width, s.top, s.base]);
+}
+
+const c3 = document.getElementById('c3d'), g = c3.getContext('2d');
+let yaw = -0.6, pitch = 0.45, dragging = false, px = 0, py = 0;
+const ycut = document.getElementById('ycut'), vex = document.getElementById('vex'), lay = document.getElementById('layers');
+
+// world: X = x - Lx/2, Y = y - Ly/2, Z = -depth * vex (up)
+function proj(x, y, d) {
+  const e = +vex.value;
+  let X = x - Lx / 2, Y = y - Ly / 2, Z = -d * e + Lz * e / 2;
+  const cy = Math.cos(yaw), sy = Math.sin(yaw);
+  let x1 = X * cy - Y * sy, y1 = X * sy + Y * cy;
+  const cp = Math.cos(pitch), sp = Math.sin(pitch);
+  let y2 = y1 * cp - Z * sp, z2 = y1 * sp + Z * cp;
+  const s = 0.36;
+  return { sx: c3.width / 2 + x1 * s, sy: c3.height / 2 - z2 * s, depth: y2 };
+}
+function quad(pts, fill, alpha, stroke) {
+  const p = pts.map(q => proj(...q));
+  return { p, fill, alpha, stroke, z: p.reduce((a, q) => a + q.depth, 0) / p.length };
+}
+function boxFaces(xa, xb, ya, yb, da, db, fill, alpha, stroke) {
+  // generic prism from 8 corners: bottom y-face at ya, top at yb; x may shift with y
+  return prismFaces([[xa[0], ya], [xa[1], ya], [xb[1], yb], [xb[0], yb]], da, db, fill, alpha, stroke);
+}
+function prismFaces(foot, da, db, fill, alpha, stroke) {
+  const top = foot.map(([x, y]) => [x, y, da]), bot = foot.map(([x, y]) => [x, y, db]);
+  const f = [quad(top, fill, alpha, stroke), quad(bot, fill, alpha, stroke)];
+  for (let i = 0; i < 4; i++) {
+    const j = (i + 1) % 4;
+    f.push(quad([top[i], top[j], bot[j], bot[i]], fill, alpha, stroke));
+  }
+  return f;
+}
+
+function draw3d() {
+  g.clearRect(0, 0, c3.width, c3.height);
+  const faces = [];
+  const yc = +ycut.value;
+  if (lay.checked) {
+    // layers painted on the four vertical faces of the domain, translucent
+    for (const L of LAYERS) {
+      faces.push(quad([[0, 0, L.top], [Lx, 0, L.top], [Lx, 0, L.base], [0, 0, L.base]], L.color, 0.35));
+      faces.push(quad([[0, Ly, L.top], [Lx, Ly, L.top], [Lx, Ly, L.base], [0, Ly, L.base]], L.color, 0.35));
+      faces.push(quad([[0, 0, L.top], [0, Ly, L.top], [0, Ly, L.base], [0, 0, L.base]], L.color, 0.35));
+      faces.push(quad([[Lx, 0, L.top], [Lx, Ly, L.top], [Lx, Ly, L.base], [Lx, 0, L.base]], L.color, 0.35));
+    }
+  }
+  // seeds
+  for (const s of SEGMENTS) {
+    const a = s.left(s.y0), b = s.left(s.y1);
+    faces.push(...boxFaces([a, a + s.width], [b, b + s.width], s.y0, s.y1, s.top, s.base, '#111', 1, '#000'));
+  }
+  // section plane
+  faces.push(quad([[0, yc, 0], [Lx, yc, 0], [Lx, yc, Lz], [0, yc, Lz]], '#3b82f6', 0.16, '#3b82f6'));
+  faces.sort((A, B) => B.z - A.z);
+  for (const f of faces) {
+    g.beginPath();
+    f.p.forEach((q, i) => i ? g.lineTo(q.sx, q.sy) : g.moveTo(q.sx, q.sy));
+    g.closePath();
+    g.globalAlpha = f.alpha; g.fillStyle = f.fill; g.fill();
+    g.globalAlpha = 1;
+    if (f.stroke) { g.strokeStyle = f.stroke; g.lineWidth = 0.6; g.stroke(); }
+  }
+  // domain edges and axes labels
+  const E = [[0,0,0],[Lx,0,0],[Lx,Ly,0],[0,Ly,0],[0,0,Lz],[Lx,0,Lz],[Lx,Ly,Lz],[0,Ly,Lz]];
+  const edges = [[0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7]];
+  g.strokeStyle = '#888'; g.lineWidth = 1;
+  for (const [i, j] of edges) {
+    const a = proj(...E[i]), b = proj(...E[j]);
+    g.beginPath(); g.moveTo(a.sx, a.sy); g.lineTo(b.sx, b.sy); g.stroke();
+  }
+  g.fillStyle = '#333'; g.font = '12px sans-serif';
+  const lab = (t, x, y, d) => { const q = proj(x, y, d); g.fillText(t, q.sx + 4, q.sy + 4); };
+  lab('x = 0', 0, 0, 0); lab('x = 1600 km', Lx, 0, 0); lab('y = 600 km', Lx, Ly, 0); lab('prof. 300 km', 0, 0, Lz);
+  lab('segmento 1', 770, 0, 140); lab('seção do SVG = face y = 0', 150, 0, 20); lab('segmento 2', 870, Ly, 140);
+}
+
+const c2 = document.getElementById('c2d'), h = c2.getContext('2d');
+function draw2d() {
+  const y = +ycut.value;
+  const X0 = 600, X1 = 1050, D1 = 220;
+  const W = c2.width - 50, H = c2.height - 60, ox = 40, oy = 30;
+  const sx = x => ox + (x - X0) / (X1 - X0) * W, sd = d => oy + d / D1 * H;
+  h.clearRect(0, 0, c2.width, c2.height);
+  for (const L of LAYERS) {
+    h.fillStyle = L.color; h.fillRect(ox, sd(L.top), W, sd(Math.min(L.base, D1)) - sd(L.top));
+  }
+  h.fillStyle = '#000';
+  const iv = seedIntervals(y);
+  for (const [a, b, t, bs] of iv) h.fillRect(sx(a), sd(t), sx(b) - sx(a), sd(bs) - sd(t));
+  h.strokeStyle = '#999'; h.strokeRect(ox, oy, W, H);
+  h.fillStyle = '#222'; h.font = '13px sans-serif';
+  h.fillText(`Seção em y = ${y} km${y == 0 ? ' (a seção desenhada no SVG)' : ''}`, ox, 18);
+  h.font = '11px sans-serif';
+  for (let x = 600; x <= 1050; x += 150) { h.fillText(`${x}`, sx(x) - 10, oy + H + 14); }
+  for (const d of [0, 100, 200]) h.fillText(`${d}`, 6, sd(d) + 4);
+  const txt = iv.length === 0 ? 'nenhum segmento da semente neste y'
+    : iv.length === 1 ? `1 segmento: x de ${iv[0][0].toFixed(0)} a ${iv[0][1].toFixed(0)} km, topo a ${iv[0][2] - 40} km da superfície`
+    : `2 segmentos: ${iv.map(([a, b, t]) => `x ${a.toFixed(0)}–${b.toFixed(0)} km, topo a ${t - 40} km`).join(' e ')}`;
+  h.font = '12px sans-serif'; h.fillText(txt, ox, oy + H + 32);
+}
+
+function redraw() {
+  document.getElementById('yval').textContent = ycut.value + ' km';
+  document.getElementById('vexval').textContent = vex.value + '×';
+  draw3d(); draw2d();
+}
+c3.addEventListener('mousedown', e => { dragging = true; px = e.clientX; py = e.clientY; c3.style.cursor = 'grabbing'; });
+window.addEventListener('mouseup', () => { dragging = false; c3.style.cursor = 'grab'; });
+window.addEventListener('mousemove', e => {
+  if (!dragging) return;
+  yaw += (e.clientX - px) * 0.008; pitch = Math.max(-1.4, Math.min(1.4, pitch + (e.clientY - py) * 0.008));
+  px = e.clientX; py = e.clientY; draw3d();
+});
+[ycut, vex, lay].forEach(el => el.addEventListener('input', redraw));
+redraw();
+</script>
+</body>
+</html>

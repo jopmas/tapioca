@@ -43,6 +43,7 @@ __all__ = ["PLAN_LABEL", "MAP_KEYS", "has_map_view", "read_map", "Layers3D", "la
            "write_interfaces_3d", "plot_setup_3d", "plot_map_view"]
 
 PLAN_LABEL = "plan"  # label of the rectangle of the map view mapped to the domain in (x, y)
+FRAME_2D = 0.88  # width of the domain in the image of the numerical setup of a cross-section (fraction of its width)
 MAP_KEYS = ("depth", "h")  # keys of the description of a shape of the map view
 # parameters of interfaces.txt, in the order of MandyocBuilder.export_interfaces
 INTERFACE_KEYS = ("C", "rho", "H", "A", "n", "Q", "V", "k", "weakening_seed", "cohesion_min", "cohesion_max",
@@ -141,11 +142,14 @@ class Layers3D:
         Footprints of the map view (read_map).
     svg_file : str or None
         SVG of the scenario.
+    Nz : int or None
+        Number of nodes along z of the setup shape (the interfaces do not depend on it).
     '''
 
-    def __init__(self, layers, x, y, Lx, Ly, Lz, section, footprints, svg_file=None):
+    def __init__(self, layers, x, y, Lx, Ly, Lz, section, footprints, svg_file=None, Nz=None):
         self.layers, self.x, self.y = layers, x, y
         self.Lx, self.Ly, self.Lz = Lx, Ly, Lz
+        self.Nz = Nz
         self.section, self.footprints = section, footprints
         self.svg_file = svg_file
 
@@ -348,7 +352,7 @@ def layers3d_from_svg(svg_file, setup, sampling=None, min_thickness=None, verbos
             print(f"  {k:2d}  {layer.layer_label:25s} {layer.rheology_name:12s}")
         print(f"n_interfaces = {len(layers) - 1}   # put this in param.txt, with dimensions = 3, ny = {Ny}, "
               f"ly = {Ly:g}")
-    return Layers3D(layers, x, y, Lx, Ly, Lz, section, footprints, svg_file=svg_file)
+    return Layers3D(layers, x, y, Lx, Ly, Lz, section, footprints, svg_file=svg_file, Nz=setup.get("Nz"))
 
 
 def write_interfaces_3d(model, fname="interfaces.txt", seed_label="weak_seed"):
@@ -465,11 +469,13 @@ def _body_prisms(model):
     return prisms
 
 
-def plot_block_3d(model, ax, exaggeration=None):
+def plot_block_3d(model, ax, exaggeration=None, zoom=1.0, elev=28, azim=-72):
     '''
     Draw the 3D domain on a 3D axes: the layers on its vertical faces (the face at y = 0, the cross-section drawn
     in the SVG, outlined in blue) and the bodies of the map view as prisms. exaggeration is the vertical
-    exaggeration (default: the depth is drawn as 30% of the largest horizontal side).
+    exaggeration (default: the depth is drawn as 30% of the largest horizontal side). zoom enlarges the block in
+    its axes (matplotlib leaves a wide margin around 3D axes). elev and azim give the view (orthographic): the
+    face at y = 0 seen almost from the front and from above.
     '''
     from mpl_toolkits.mplot3d.art3d import Poly3DCollection
     Lx, Ly, Lz = model.Lx / 1e3, model.Ly / 1e3, model.Lz / 1e3
@@ -515,11 +521,14 @@ def plot_block_3d(model, ax, exaggeration=None):
     ax.set_xlim(0, Lx)
     ax.set_ylim(0, Ly)
     ax.set_zlim(-Lz, 0)
-    ax.set_box_aspect((Lx, Ly, Lz * exaggeration))
-    ax.view_init(elev=22, azim=-62)
-    ax.set_xlabel("x [km]")
-    ax.set_ylabel("y [km]")
-    ax.set_zlabel("z [km]")
+    ax.set_box_aspect((Lx, Ly, Lz * exaggeration), zoom=zoom)
+    for artist in ax.collections + ax.lines + ax.texts:  # with zoom, the block goes beyond the box of the axes
+        artist.set_clip_on(False)
+    ax.set_proj_type("ortho")
+    ax.view_init(elev=elev, azim=azim)
+    ax.set_xlabel("x [km]", labelpad=12)  # away from the tick labels
+    ax.set_ylabel("y [km]", labelpad=2)
+    ax.set_zlabel("z [km]", labelpad=0)
     ax.tick_params(labelsize=8)
     ax.grid(False)
     for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
@@ -549,27 +558,78 @@ def plot_setup_3d(model, fname="numerical_setup.png", scenario=None, exaggeratio
             plot_layers(model.section, model.Lx, model.Lz, section_png)
         image = plt.imread(section_png)
 
+    # panels one above the other, with the same width (a column of a manuscript)
     aspect = image.shape[1] / image.shape[0]
-    height = 7.0
-    fig = plt.figure(figsize=(9.0 + height * aspect, height))
-    gs = fig.add_gridspec(1, 2, width_ratios=[9.0, height * aspect], wspace=0.02)
+    width = 10.0
+    height_2d = width / aspect
+    height_3d = 0.5 * width
+    margin_3d = 1.1  # [in] below the block (tick labels of x and y) and above it (title)
+    fig = plt.figure(figsize=(width, height_3d + height_2d))
+    gs = fig.add_gridspec(2, 1, height_ratios=[height_3d, height_2d], hspace=0.0, left=0.0, right=1.0, bottom=0.0,
+                          top=1.0)
     ax3d = fig.add_subplot(gs[0], projection="3d")
-    exaggeration = plot_block_3d(model, ax3d, exaggeration)
-    ax3d.set_title(f"(a) 3D domain: Lx = {model.Lx / 1e3:g} km, Ly = {model.Ly / 1e3:g} km, Lz = {model.Lz / 1e3:g} km\n"
-                   f"{model.Nx} x {model.Ny} nodes in map view; vertical exaggeration {exaggeration:.1f}x",
-                   loc="left", fontsize=11)
-    for k, (label, outline, top, base) in enumerate(_body_prisms(model)):
-        title = next(layer.title for layer in model.layers if layer.layer_label == label)
-        cx, cy = outline[:, 0].max(), outline[:, 1].mean()
-        ax3d.text(cx, cy, -top, f"  {title}: {top - _surface_depth(model):.0f}-{base - _surface_depth(model):.0f} km deep",
-                  fontsize=8, zorder=9)
     ax2d = fig.add_subplot(gs[1])
     ax2d.imshow(image)
     ax2d.set_axis_off()
-    ax2d.set_title("(b) Cross-section at y = 0 (drawn in the SVG)", loc="left", fontsize=11)
+    zoom = 1.0
+    exaggeration = plot_block_3d(model, ax3d, exaggeration, zoom=zoom)
+
+    # the block as wide as the domain of (b) (FRAME_2D of the width of its image): its zoom and the height of (a)
+    # are adjusted from the projected corners of the block, a few times since they depend on each other
+    from mpl_toolkits.mplot3d import proj3d
+    Lx, Ly, Lz = model.Lx / 1e3, model.Ly / 1e3, model.Lz / 1e3
+    corners = [(cx, cy, cz) for cx in (0, Lx) for cy in (0, Ly) for cz in (0, -Lz)]
+    for _ in range(4):
+        fig.canvas.draw()
+        pts = np.array([ax3d.transData.transform(proj3d.proj_transform(*c, ax3d.get_proj())[:2]) for c in corners])
+        box_w, box_h = np.ptp(pts[:, 0]), np.ptp(pts[:, 1])
+        target_w = FRAME_2D * ax2d.get_window_extent().width
+        zoom *= target_w / box_w
+        ax3d.set_box_aspect((Lx, Ly, Lz * exaggeration), zoom=zoom)
+        height_3d = box_h * target_w / box_w / fig.dpi + margin_3d
+        fig.set_size_inches(width, height_3d + height_2d)
+        gs.set_height_ratios([height_3d, height_2d])
+        ax3d.set_position(gs[0].get_position(fig))
+        ax2d.set_position(gs[1].get_position(fig))
+    fig.canvas.draw()
+    _label_bodies(model, ax3d)
+
+    # titles of the panels aligned at the left edge of the figure
+    spacing = [f"dx = {model.Lx / (model.Nx - 1) / 1e3:g} km", f"dy = {model.Ly / (model.Ny - 1) / 1e3:g} km"]
+    if model.Nz:
+        spacing.append(f"dz = {model.Lz / (model.Nz - 1) / 1e3:g} km")
+    fig.text(0.01, gs[0].get_position(fig).y1,
+             f"(a) 3D domain: Lx = {model.Lx / 1e3:g} km, Ly = {model.Ly / 1e3:g} km, Lz = {model.Lz / 1e3:g} km; "
+             f"{', '.join(spacing)}", fontsize=10, va="top")
+    fig.text(0.01, gs[1].get_position(fig).y1, "(b) Cross-section at y = 0 (drawn in the SVG)", fontsize=10,
+             va="bottom")
     fig.savefig(fname, dpi=200, bbox_inches="tight")
     plt.close(fig)
     return fname
+
+
+def _label_bodies(model, ax):
+    '''
+    Label of each body of the 3D panel, in two lines (title, depth below the surface), at the end of its footprint
+    (south or north) farthest from the other bodies, so the labels of nearby bodies do not overlap.
+    '''
+    from mpl_toolkits.mplot3d import proj3d
+    prisms = _body_prisms(model)
+    centres = [outline.mean(axis=0) for _, outline, _, _ in prisms]
+    surface = _surface_depth(model)
+    for k, (label, outline, top, base) in enumerate(prisms):
+        title = next(layer.title for layer in model.layers if layer.layer_label == label)
+        ends = [outline[np.argmin(outline[:, 1])], outline[np.argmax(outline[:, 1])]]  # south and north ends
+        others = [c for j, c in enumerate(centres) if j != k]
+        end = max(ends, key=lambda p: min((np.hypot(*(p - c)) for c in others), default=0.0))
+        # projected position of the end of the body; the label goes beside it on the screen: below at the south
+        # end (towards the viewer) and above at the north end
+        px, py, _ = proj3d.proj_transform(end[0], end[1], -top, ax.get_proj())
+        north = end[1] > outline[:, 1].mean()
+        ax.annotate(f"{title}\n{top - surface:.0f}-{base - surface:.0f} km deep", (px, py),
+                    xytext=(8, 12 if north else -14), textcoords="offset points", fontsize=8,
+                    ha="left", va="bottom" if north else "top", zorder=9,
+                    arrowprops=dict(arrowstyle="-", lw=0.6, color="0.2", shrinkA=0, shrinkB=1))
 
 
 def _surface_depth(model):

@@ -218,3 +218,7 @@ __marimo__/
 
 # macOS
 .DS_Store
+
+# PDFs built from the sources: build them on each machine (python docs/handbook/build_handbook.py handbook_pt.md, and
+# handbook_en.md), so that a pull never conflicts on them
+*.pdf

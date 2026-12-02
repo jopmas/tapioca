@@ -553,7 +553,9 @@ def plot_map_view(model, fname="map_view.png", sections=None, dz=500.0):
 def _body_prisms(model, asthenosphere_label="asthenosphere"):
     '''
     One prism per footprint, to draw the bodies in 3D: (label, outline of the footprint [km], depth of the top and
-    of the base [km], the means over the nodes of the footprint). Bodies with the material of the asthenosphere
+    of the base [km], the means over the nodes of the footprint, ellipsoid), with ellipsoid (xc, yc, a, b, depth of
+    the centre, vertical semi-axis) [km] for the bodies with shape = ellipsoid (else None), whose top and base are
+    those of the ellipsoid (the base cut at the base of the domain). Bodies with the material of the asthenosphere
     are part of it (e.g. the mantle below a thinner lithosphere) and are not drawn, unless they have an excess of
     temperature (dT, e.g. a plume).
     '''
@@ -572,8 +574,40 @@ def _body_prisms(model, asthenosphere_label="asthenosphere"):
         outline = fp["path"].to_polygons(closed_only=False)
         if not outline:
             continue
-        prisms.append((fp["label"], outline[0] / 1e3, np.nanmean(top[present]) / 1e3, np.nanmean(base[present]) / 1e3))
+        top_km, base_km, ell = np.nanmean(top[present]) / 1e3, np.nanmean(base[present]) / 1e3, None
+        if fp.get("shape") == "ellipsoid" and "h_ellipsoid" in fp:
+            xc, yc, a, b = (v / 1e3 for v in fp["ellipsoid"])
+            hz = fp["h_ellipsoid"] / 2e3
+            centre = _surface_depth(model) + fp["depth"] / 1e3 + hz
+            ell = (xc, yc, a, b, centre, hz)
+            top_km, base_km = centre - hz, min(centre + hz, model.Lz / 1e3)
+        prisms.append((fp["label"], outline[0] / 1e3, top_km, base_km, ell))
     return prisms
+
+
+def _ellipsoid_polys(ell, Lz, nu=48, nv=24):
+    '''Quads of the surface of an ellipsoid (xc, yc, a, b, depth of the centre, vertical semi-axis) [km], cut at
+    the base of the domain (depth Lz), and the shade of each one (light from above).'''
+    xc, yc, a, b, cd, hz = ell
+    u = np.linspace(0, 2 * np.pi, nu + 1)
+    v = np.linspace(0, np.pi, nv + 1)
+    U, V = np.meshgrid(u, v)
+    X, Y = xc + a * np.cos(U) * np.sin(V), yc + b * np.sin(U) * np.sin(V)
+    D = np.minimum(cd - hz * np.cos(V), Lz)  # depth: top at v = 0; the part below the base is flattened on it
+    Z = -D
+    polys, shade = [], []
+    for k in range(nv):
+        for m in range(nu):
+            q = [(X[k, m], Y[k, m], Z[k, m]), (X[k, m + 1], Y[k, m + 1], Z[k, m + 1]),
+                 (X[k + 1, m + 1], Y[k + 1, m + 1], Z[k + 1, m + 1]), (X[k + 1, m], Y[k + 1, m], Z[k + 1, m])]
+            polys.append(q)
+            # normal of the ellipsoid at the centre of the quad (flat bottom: facing down)
+            vv, uu = (V[k, m] + V[k + 1, m]) / 2, (U[k, m] + U[k, m + 1]) / 2
+            n = np.array([np.cos(uu) * np.sin(vv) / a, np.sin(uu) * np.sin(vv) / b, np.cos(vv) / hz])
+            flat = cd - hz * np.cos(vv) >= Lz
+            nz = -1.0 if flat else n[2] / np.linalg.norm(n)
+            shade.append(0.55 + 0.45 * max(nz, 0.0) + 0.15 * max(-n[1] / np.linalg.norm(n), 0.0))
+    return polys, np.clip(shade, 0, 1)
 
 
 def highlighted_layers(model, labels=None, asthenosphere_label="asthenosphere", min_absent=0.1):
@@ -729,8 +763,15 @@ def plot_block_3d(model, ax, exaggeration=None, zoom=1.0, elev=28, azim=-72, hig
         ax.add_collection3d(Poly3DCollection(polys, facecolor=color, edgecolor=color, linewidths=0.2, alpha=0.95,
                                              zorder=3))
         ax.add_collection3d(Line3DCollection(outline, colors="k", linewidths=0.3, zorder=4))
-    for label, outline, top, base in _body_prisms(model):
+    for label, outline, top, base, ell in _body_prisms(model):
         color = next(layer.color for layer in model.layers if layer.layer_label == label)
+        if ell is not None:  # ellipsoid: its surface, shaded
+            from matplotlib.colors import to_rgb
+            polys, shade = _ellipsoid_polys(ell, Lz)
+            rgb = np.array(to_rgb(color))
+            colors = [tuple(rgb * f) for f in shade]
+            ax.add_collection3d(Poly3DCollection(polys, facecolors=colors, edgecolor="none", alpha=1.0, zorder=5))
+            continue
         upper = [(px, py, -top) for px, py in outline]
         lower = [(px, py, -base) for px, py in outline]
         sides = [[upper[k], upper[(k + 1) % len(upper)], lower[(k + 1) % len(lower)], lower[k]] for k in range(len(upper))]
@@ -853,9 +894,9 @@ def _label_bodies(model, ax):
     '''
     from mpl_toolkits.mplot3d import proj3d
     prisms = _body_prisms(model)
-    centres = [outline.mean(axis=0) for _, outline, _, _ in prisms]
+    centres = [outline.mean(axis=0) for _, outline, _, _, _ in prisms]
     surface = _surface_depth(model)
-    for k, (label, outline, top, base) in enumerate(prisms):
+    for k, (label, outline, top, base, _) in enumerate(prisms):
         title = next(layer.title for layer in model.layers if layer.layer_label == label)
         ends = [outline[np.argmin(outline[:, 1])], outline[np.argmax(outline[:, 1])]]  # south and north ends
         others = [c for j, c in enumerate(centres) if j != k]

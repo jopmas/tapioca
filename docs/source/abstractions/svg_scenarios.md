@@ -237,7 +237,11 @@ flowchart LR
 > `dimensions = 3`, `ny`, `ly` and free slip on the front and back faces, and `interfaces.txt` is the 3D one. The
 > layers of zero thickness of the cross-section (basalt of `magmatism_extraction`, sediments of `sediment_layer`,
 > water) are added to the 3D stack with their IDs. `--dy` changes the resolution along y. `tapioca-svg-interfaces`
-> writes only the `interfaces.txt` and the figures. The velocity does not change along y.
+> writes only the `interfaces.txt` and the figures. The velocity does not change along y. With the figures,
+> `tapioca-svg` writes `preview_3d.html` (`preview_3d.write_preview_3d`): a single page, with no other file, that shows
+> the units and the initial temperature in a block cut at a y and a depth that rotates, with the cross-section and the
+> map view at the cut and a button per body of the map view (`tapioca-svg-interfaces --plot` writes it with the units
+> only, as `<plot>_preview_3d.html`).
 > Example: `examples/svg_scenarios_3d/rifting_offset_seeds/rifting_offset_seeds.svg`.
 
 A 3D scenario is drawn as a 2D scenario plus, when needed, a **map view** of the domain. Without the map view, the

@@ -4,7 +4,8 @@ These examples show the format of 3D scenarios (`docs/source/abstractions/svg_sc
 `tapioca-svg` writes all their input files, for Mandyoc with `dimensions = 3` (e.g. mandyocjll); the velocity of
 the cross-section at y = 0 is extruded along y, and the temperature is solved in each row y with the layers of that
 row (bodies with the material of the asthenosphere move the LAB; `dT` in a shape of the map view adds an excess of
-temperature, e.g. a plume):
+temperature, e.g. a plume). With the figures, it writes `preview_3d.html`, an interactive 3D view of the units and
+the initial temperature (open it in a browser):
 
 ```bash
 cd rifting_offset_seeds

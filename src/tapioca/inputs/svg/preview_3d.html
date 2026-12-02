@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>3D preview</title>
+<style>
+  body { font-family: -apple-system, system-ui, sans-serif; margin: 16px; color: #222; background: #fafafa; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  p { margin: 4px 0 10px; font-size: 13px; color: #555; max-width: 1180px; line-height: 1.45; }
+  code { background: #eee; padding: 0 3px; border-radius: 3px; }
+  .row { display: flex; gap: 16px; flex-wrap: wrap; align-items: flex-start; }
+  .col { display: flex; flex-direction: column; gap: 10px; }
+  canvas { background: #fff; border: 1px solid #ddd; border-radius: 6px; }
+  #c3d { cursor: grab; }
+  .ctl { font-size: 13px; margin: 5px 0; }
+  .ctl input[type=range] { width: 240px; vertical-align: middle; }
+  .ctl b { display: inline-block; min-width: 64px; }
+  .legend { font-size: 12px; margin: 6px 0; }
+  .legend span.sw { display: inline-block; width: 12px; height: 12px; margin: 0 4px 0 10px; vertical-align: middle; border: 1px solid #999; }
+  .cap { font-size: 12px; color: #444; margin: 0 0 2px 2px; }
+  #readout { font-size: 12px; color: #333; min-height: 16px; font-variant-numeric: tabular-nums; }
+  table.facts { font-size: 12px; border-collapse: collapse; margin-top: 4px; }
+  table.facts td { padding: 2px 10px 2px 0; vertical-align: top; }
+  table.facts td:first-child { color: #666; }
+</style>
+</head>
+<body>
+<h1 id="title"></h1>
+<p>This shows what tapioca built from <code id="svgname"></code>: the units of <code>interfaces.txt</code> and, when written, the
+initial temperature of <code>input_temperature_0.txt</code>, not a drawing. On the left is the domain, cut at the y and the depth of the
+sliders: drag it to rotate. On the right are the cross-section at that y and the map view at that depth; move the mouse over them to
+read the unit and the temperature. The buttons go to the cross-section drawn in the SVG (y = 0) and through each body of the map view.</p>
+
+<div class="row">
+  <div>
+    <div class="ctl">y of the cut: <input id="ycut" type="range"> <b id="yval"></b></div>
+    <div class="ctl">depth of the cut: <input id="dcut" type="range"> <b id="dval"></b></div>
+    <div class="ctl">vertical exaggeration: <input id="vex" type="range" min="1" max="4" value="2" step="0.5"> <b id="vexval"></b></div>
+    <div class="ctl">field:
+      <label><input type="radio" name="field" value="units" checked> units</label>
+      <label id="fieldT"><input type="radio" name="field" value="T"> temperature</label>
+      &nbsp; <label><input id="iso" type="checkbox" checked> 1350 °C isotherm</label></div>
+    <div class="ctl" id="views">views: </div>
+    <div id="legend" class="legend"></div>
+    <canvas id="c3d" width="720" height="540"></canvas>
+  </div>
+  <div class="col">
+    <div><div class="cap" id="capSec"></div><canvas id="csec" width="600" height="230"></canvas></div>
+    <div><div class="cap" id="capMap"></div><canvas id="cmap" width="600" height="470"></canvas></div>
+    <div id="readout"></div>
+    <table class="facts" id="facts"></table>
+  </div>
+</div>
+
+<script>
+const D = /*DATA*/null;
+const nx = D.nx, ny = D.ny, nz = D.nz;
+function b64(s) { const b = atob(s), a = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) a[i] = b.charCodeAt(i); return a; }
+const U = b64(D.units);
+const T = D.T ? new Uint16Array(b64(D.T).buffer) : null;
+const idx = (k, j, i) => (k * ny + j) * nx + i;   // k from the top
+
+// colours
+const hex = h => { h = h.replace('#', ''); if (h.length === 3) h = h.split('').map(c => c + c).join(''); return [0, 2, 4].map(o => parseInt(h.substr(o, 2), 16)); };
+const LCOL = D.layers.map(l => hex(l.color));
+const STOPS = [[0, [49, 54, 149]], [300, [69, 117, 180]], [600, [171, 217, 233]], [900, [254, 224, 144]],
+               [1200, [253, 174, 97]], [1350, [244, 109, 67]], [1500, [190, 30, 45]], [1700, [60, 0, 40]]];
+function tcol(t) {
+  if (t <= STOPS[0][0]) return STOPS[0][1];
+  for (let s = 1; s < STOPS.length; s++) if (t <= STOPS[s][0]) {
+    const [t0, c0] = STOPS[s - 1], [t1, c1] = STOPS[s], f = (t - t0) / (t1 - t0);
+    return c0.map((c, n) => Math.round(c + f * (c1[n] - c)));
+  }
+  return STOPS[STOPS.length - 1][1];
+}
+let field = 'units';
+const col = (k, j, i) => field === 'units' ? LCOL[U[idx(k, j, i)]] : tcol(T[idx(k, j, i)]);
+const rgb = c => `rgb(${c[0]},${c[1]},${c[2]})`;
+
+function legend() {
+  const el = document.getElementById('legend');
+  if (field === 'units') {
+    el.innerHTML = D.layers.slice().reverse().map(l => `<span class="sw" style="background:${l.color}"></span>${l.title}`).join('');
+  } else {
+    const g = STOPS.map(([t, c]) => `${rgb(c)} ${100 * t / 1700}%`).join(',');
+    el.innerHTML = `Temperature: 0 <span style="display:inline-block;width:260px;height:12px;vertical-align:middle;border:1px solid #999;background:linear-gradient(90deg,${g})"></span> 1700 °C`;
+  }
+}
+
+// helpers on the grid
+const near = (arr, v) => { let b = 0; for (let n = 1; n < arr.length; n++) if (Math.abs(arr[n] - v) < Math.abs(arr[b] - v)) b = n; return b; };
+const half = (arr, n) => [n > 0 ? (arr[n - 1] + arr[n]) / 2 : arr[n], n < arr.length - 1 ? (arr[n] + arr[n + 1]) / 2 : arr[n]];
+
+const ycut = document.getElementById('ycut'), dcut = document.getElementById('dcut'), vex = document.getElementById('vex');
+const iso = document.getElementById('iso');
+
+// ---------- 3D cut block ----------
+const c3 = document.getElementById('c3d'), g3 = c3.getContext('2d');
+let yaw = -0.55, pitch = 0.5, drag = false, mx = 0, my = 0;
+function project(X, Y, d) {          // X, Y [km], d depth [km]; z up
+  const ve = +vex.value, Z = -d * ve + D.Lz * ve / 2;
+  const x0 = X - D.Lx / 2, y0 = Y - D.Ly / 2;
+  const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const xr = x0 * cy - y0 * sy, yr = x0 * sy + y0 * cy;
+  const s = 0.62 * c3.width / Math.max(D.Lx, D.Ly);
+  return [c3.width / 2 + s * xr, c3.height / 2 + 20 - s * (Z * cp + yr * sp), yr * cp - Z * sp];
+}
+function viewDir() { // direction from the scene to the viewer, in (x, y, z up)
+  const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+  // screen-depth axis = (-sy*cp... ) obtained from project: depth = yr*cp - Z*sp, viewer at -depth
+  return [-(sy * cp), -(cy * cp), sp];
+}
+function quad(a, b, c, d, color) {
+  g3.beginPath(); g3.moveTo(a[0], a[1]); g3.lineTo(b[0], b[1]); g3.lineTo(c[0], c[1]); g3.lineTo(d[0], d[1]); g3.closePath();
+  g3.fillStyle = color; g3.strokeStyle = color; g3.lineWidth = 0.6; g3.fill(); g3.stroke();
+}
+function draw3d() {
+  g3.clearRect(0, 0, c3.width, c3.height);
+  const jc = near(D.y, +ycut.value), kc = near(D.depth, +dcut.value);
+  const y0 = D.y[jc], d0 = D.depth[kc];
+  const v = viewDir();
+  // faces of the cut block: [normal, painter]
+  const faces = [
+    { n: [0, -1, 0], f: () => { for (let k = kc; k < nz; k++) for (let i = 0; i < nx; i++) { const [xa, xb] = half(D.x, i), [da, db] = half(D.depth, k);
+        quad(project(xa, y0, Math.max(da, d0)), project(xb, y0, Math.max(da, d0)), project(xb, y0, db), project(xa, y0, db), rgb(col(k, jc, i))); } } },
+    { n: [0, 1, 0], f: () => { const j = ny - 1; for (let k = kc; k < nz; k++) for (let i = 0; i < nx; i++) { const [xa, xb] = half(D.x, i), [da, db] = half(D.depth, k);
+        quad(project(xa, D.Ly, Math.max(da, d0)), project(xb, D.Ly, Math.max(da, d0)), project(xb, D.Ly, db), project(xa, D.Ly, db), rgb(col(k, j, i))); } } },
+    { n: [0, 0, 1], f: () => { for (let j = jc; j < ny; j++) for (let i = 0; i < nx; i++) { const [xa, xb] = half(D.x, i), [ya, yb] = half(D.y, j);
+        quad(project(xa, Math.max(ya, y0), d0), project(xb, Math.max(ya, y0), d0), project(xb, yb, d0), project(xa, yb, d0), rgb(col(kc, j, i))); } } },
+    { n: [-1, 0, 0], f: () => { for (let k = kc; k < nz; k++) for (let j = jc; j < ny; j++) { const [ya, yb] = half(D.y, j), [da, db] = half(D.depth, k);
+        quad(project(0, Math.max(ya, y0), Math.max(da, d0)), project(0, yb, Math.max(da, d0)), project(0, yb, db), project(0, Math.max(ya, y0), db), rgb(col(k, j, 0))); } } },
+    { n: [1, 0, 0], f: () => { const i = nx - 1; for (let k = kc; k < nz; k++) for (let j = jc; j < ny; j++) { const [ya, yb] = half(D.y, j), [da, db] = half(D.depth, k);
+        quad(project(D.Lx, Math.max(ya, y0), Math.max(da, d0)), project(D.Lx, yb, Math.max(da, d0)), project(D.Lx, yb, db), project(D.Lx, Math.max(ya, y0), db), rgb(col(k, j, i))); } } },
+  ];
+  for (const f of faces) if (f.n[0] * v[0] + f.n[1] * v[1] + f.n[2] * v[2] > 0) f.f();
+  // whole domain (thin) and the cut block (dark)
+  const box = (x0, x1, ya, yb, da, db, style, w) => {
+    const P = [[x0, ya, da], [x1, ya, da], [x1, yb, da], [x0, yb, da], [x0, ya, db], [x1, ya, db], [x1, yb, db], [x0, yb, db]].map(p => project(...p));
+    g3.strokeStyle = style; g3.lineWidth = w; g3.beginPath();
+    [[0, 1], [1, 2], [2, 3], [3, 0], [4, 5], [5, 6], [6, 7], [7, 4], [0, 4], [1, 5], [2, 6], [3, 7]].forEach(([a, b]) => { g3.moveTo(P[a][0], P[a][1]); g3.lineTo(P[b][0], P[b][1]); });
+    g3.stroke();
+  };
+  box(0, D.Lx, 0, D.Ly, 0, D.Lz, '#bbb', 1);
+  box(0, D.Lx, y0, D.Ly, d0, D.Lz, '#333', 1.2);
+  // axes labels
+  g3.fillStyle = '#333'; g3.font = '12px sans-serif';
+  const lab = (t, X, Y, d) => { const p = project(X, Y, d); g3.fillText(t, p[0], p[1]); };
+  lab('x = 0', -0.04 * D.Lx, 0, D.Lz * 1.05); lab(`x = ${D.Lx} km`, D.Lx, 0, D.Lz * 1.05);
+  lab(`y = ${D.Ly} km`, D.Lx * 1.02, D.Ly, D.Lz); lab('y = 0', D.Lx * 1.02, 0, D.Lz);
+  g3.fillStyle = '#666'; g3.fillText(`cut: y ≥ ${y0} km, depth ≥ ${d0} km (from the top of the sticky air)`, 10, c3.height - 10);
+}
+c3.addEventListener('mousedown', e => { drag = true; mx = e.clientX; my = e.clientY; c3.style.cursor = 'grabbing'; });
+window.addEventListener('mouseup', () => { drag = false; c3.style.cursor = 'grab'; });
+window.addEventListener('mousemove', e => {
+  if (!drag) return;
+  yaw += (e.clientX - mx) * 0.008; pitch = Math.max(0.05, Math.min(1.45, pitch + (e.clientY - my) * 0.008));
+  mx = e.clientX; my = e.clientY; draw3d();
+});
+
+// ---------- 2D panels ----------
+const cs = document.getElementById('csec'), gs = cs.getContext('2d');
+const cm = document.getElementById('cmap'), gm = cm.getContext('2d');
+const PAD = { l: 46, r: 10, t: 8, b: 26 };
+function panel(ctx, canvas, w, h, pix, xr, yr, xlab, ylab) {
+  const off = document.createElement('canvas'); off.width = w; off.height = h;
+  const oc = off.getContext('2d'), im = oc.createImageData(w, h);
+  for (let r = 0; r < h; r++) for (let c = 0; c < w; c++) { const p = pix(r, c), o = 4 * (r * w + c); im.data[o] = p[0]; im.data[o + 1] = p[1]; im.data[o + 2] = p[2]; im.data[o + 3] = 255; }
+  oc.putImageData(im, 0, 0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height); ctx.imageSmoothingEnabled = false;
+  const W = canvas.width - PAD.l - PAD.r, H = canvas.height - PAD.t - PAD.b;
+  ctx.drawImage(off, PAD.l, PAD.t, W, H);
+  ctx.strokeStyle = '#333'; ctx.strokeRect(PAD.l, PAD.t, W, H);
+  ctx.fillStyle = '#333'; ctx.font = '11px sans-serif';
+  for (const [v, t] of xr.ticks) { const X = PAD.l + W * (v - xr.min) / (xr.max - xr.min); ctx.fillText(t, X - 10, PAD.t + H + 13); }
+  for (const [v, t] of yr.ticks) { const Y = PAD.t + H * (v - yr.min) / (yr.max - yr.min); ctx.fillText(t, 4, Y + 4); }
+  ctx.fillText(xlab, PAD.l + W - 40, PAD.t + H + 24);
+  return { W, H };
+}
+const nice = (L, n = 8) => [10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000].find(v => L / v <= n) || 5000;
+const ticks = (a, b, s, f = v => v) => { const t = []; for (let v = a; v <= b + 1e-9; v += s) t.push([v, String(f(v))]); return t; };
+function sizeSection() { const ve = +vex.value; const W = cs.width - PAD.l - PAD.r; cs.height = Math.round(W * D.Lz * ve / D.Lx) + PAD.t + PAD.b; }
+function drawSection() {
+  sizeSection();
+  const jc = near(D.y, +ycut.value);
+  document.getElementById('capSec').textContent = `Cross-section at y = ${D.y[jc]} km (depth from the top of the sticky air; exaggeration ${vex.value}×)`;
+  const { W, H } = panel(gs, cs, nx, nz, (r, c) => col(r, jc, c), { min: 0, max: D.Lx, ticks: ticks(0, D.Lx, nice(D.Lx)) },
+                         { min: 0, max: D.Lz, ticks: ticks(0, D.Lz, nice(D.Lz, 5)) }, 'x [km]', 'depth');
+  if (iso.checked && hasT) contour(gs, W, H, nx, nz, (r, c) => T[idx(r, jc, c)]);
+  const Y = PAD.t + H * (D.depth[near(D.depth, +dcut.value)]) / D.Lz;
+  gs.strokeStyle = '#1f77b4'; gs.setLineDash([5, 4]); gs.beginPath(); gs.moveTo(PAD.l, Y); gs.lineTo(PAD.l + W, Y); gs.stroke(); gs.setLineDash([]);
+}
+function drawMap() {
+  const kc = near(D.depth, +dcut.value);
+  document.getElementById('capMap').textContent = `Map view at depth ${D.depth[kc]} km from the top of the domain (north up)`;
+  const { W, H } = panel(gm, cm, nx, ny, (r, c) => col(kc, ny - 1 - r, c), { min: 0, max: D.Lx, ticks: ticks(0, D.Lx, nice(D.Lx)) },
+                         { min: D.Ly, max: 0, ticks: ticks(0, D.Ly, nice(D.Ly)) }, 'x [km]', 'y');
+  if (iso.checked && hasT) contour(gm, W, H, nx, ny, (r, c) => T[idx(kc, ny - 1 - r, c)]);
+  const Y = PAD.t + H * (1 - D.y[near(D.y, +ycut.value)] / D.Ly);
+  gm.strokeStyle = '#1f77b4'; gm.setLineDash([5, 4]); gm.beginPath(); gm.moveTo(PAD.l, Y); gm.lineTo(PAD.l + W, Y); gm.stroke(); gm.setLineDash([]);
+}
+function contour(ctx, W, H, w, h, val, level = 1350) {   // marching squares, cell centres
+  ctx.strokeStyle = '#000'; ctx.lineWidth = 1; ctx.beginPath();
+  const px = c => PAD.l + W * (c + 0.5) / w, py = r => PAD.t + H * (r + 0.5) / h;
+  for (let r = 0; r < h - 1; r++) for (let c = 0; c < w - 1; c++) {
+    const v = [val(r, c), val(r, c + 1), val(r + 1, c + 1), val(r + 1, c)];
+    const P = [[r, c], [r, c + 1], [r + 1, c + 1], [r + 1, c]], pts = [];
+    for (let e = 0; e < 4; e++) { const a = v[e], b = v[(e + 1) % 4]; if ((a < level) !== (b < level)) { const f = (level - a) / (b - a), A = P[e], B = P[(e + 1) % 4];
+      pts.push([px(A[1] + f * (B[1] - A[1])), py(A[0] + f * (B[0] - A[0]))]); } }
+    if (pts.length >= 2) { ctx.moveTo(pts[0][0], pts[0][1]); ctx.lineTo(pts[1][0], pts[1][1]); }
+    if (pts.length === 4) { ctx.moveTo(pts[2][0], pts[2][1]); ctx.lineTo(pts[3][0], pts[3][1]); }
+  }
+  ctx.stroke();
+}
+function hover(canvas, h, w, fn) {
+  canvas.addEventListener('mousemove', e => {
+    const R = canvas.getBoundingClientRect(), W = canvas.width - PAD.l - PAD.r, H = canvas.height - PAD.t - PAD.b;
+    const c = Math.floor((e.clientX - R.left - PAD.l) / W * w()), r = Math.floor((e.clientY - R.top - PAD.t) / H * h());
+    if (c < 0 || c >= w() || r < 0 || r >= h()) return;
+    const [k, j, i] = fn(r, c), t = hasT ? T[idx(k, j, i)] : null, u = D.layers[U[idx(k, j, i)]];
+    document.getElementById('readout').textContent =
+      `x = ${D.x[i]} km, y = ${D.y[j]} km, depth = ${D.depth[k]} km: ${u.title}` + (hasT ? `, T = ${t} °C` : '');
+  });
+}
+hover(cs, () => nz, () => nx, (r, c) => [r, near(D.y, +ycut.value), c]);
+hover(cm, () => ny, () => nx, (r, c) => [near(D.depth, +dcut.value), ny - 1 - r, c]);
+
+function update() {
+  document.getElementById('yval').textContent = `${ycut.value} km`;
+  document.getElementById('dval').textContent = `${dcut.value} km`;
+  document.getElementById('vexval').textContent = `${vex.value}×`;
+  field = document.querySelector('input[name=field]:checked').value;
+  legend(); draw3d(); drawSection(); drawMap();
+}
+[ycut, dcut, vex, iso].forEach(el => el.addEventListener('input', update));
+document.querySelectorAll('input[name=field]').forEach(el => el.addEventListener('change', update));
+// setup of the page from the data
+document.getElementById('title').textContent = D.title;
+document.title = D.title + ': 3D preview';
+document.getElementById('svgname').textContent = D.svg;
+document.getElementById('facts').innerHTML = D.facts.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join('');
+const hasT = T !== null;
+if (!hasT) { document.getElementById('fieldT').style.display = 'none'; iso.checked = false; iso.parentElement.style.display = 'none'; }
+ycut.min = 0; ycut.max = D.Ly; ycut.step = D.dy; ycut.value = 0;
+dcut.min = 0; dcut.max = D.Lz; dcut.step = D.dz; dcut.value = D.view_depth;
+const views = document.getElementById('views');
+D.views.forEach(([name, y, d, f]) => {
+  const b = document.createElement('button'); b.textContent = name; views.appendChild(b); views.appendChild(document.createTextNode(' '));
+  b.addEventListener('click', () => {
+    ycut.value = y; dcut.value = d;
+    document.querySelector(`input[name=field][value=${hasT ? f : 'units'}]`).checked = true; update();
+  });
+});
+update();
+</script>
+</body>
+</html>

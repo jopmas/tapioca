@@ -913,8 +913,9 @@ def write_scenario_3d(svg_file, output_dir=".", plots=True, scripts=True, system
     magmatism_extraction, the layers of sediments of sediment_layer, the water of water_layer) are added to the 3D
     stack at the same place, and their IDs in param.txt (magmatic_layer, water_interface) and in the files of the
     surface processes (sediment_layers.txt, SP_vc.txt) are those of the 3D stack.
-    The figures are numerical_setup.png (plot_setup_3d), numerical_setup_map.png (plot_map_view) and
-    initial_temperature.png (the cross-section). dy [km] replaces the resolution along y of the setup shape.
+    The figures are numerical_setup.png (plot_setup_3d), numerical_setup_map.png (plot_map_view),
+    initial_temperature.png (the cross-section) and preview_3d.html, an interactive 3D view of the units and the
+    initial temperature (preview_3d.write_preview_3d). dy [km] replaces the resolution along y of the setup shape.
     Keyword arguments change parameters of param.txt, as in write_all.
     '''
     import os
@@ -992,6 +993,10 @@ def write_scenario_3d(svg_file, output_dir=".", plots=True, scripts=True, system
         scenario.plot_temperature(path("initial_temperature.png"))
         plot_setup_3d(model, path("numerical_setup.png"), scenario=scenario)
         plot_map_view(model, path("numerical_setup_map.png"))
+        from .preview_3d import write_preview_3d
+        facts = [("Experiment", f"{scenario.regime}, velocity = {scenario.velocity:g} cm/yr, moving boundary: "
+                                f"{scenario.moving_boundary}")]
+        write_preview_3d(model, path("preview_3d.html"), T=model.T, facts=facts)
 
     name = os.path.basename(os.path.abspath(output_dir))
     with open(path(f"infos_{name}.txt"), "a") as f:

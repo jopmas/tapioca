@@ -333,3 +333,25 @@ def test_ellipsoid_body(tmp_path):
                          '<desc>shape = ellipsoid</desc></rect>')
     with pytest.raises(SVGInputError, match="templates"):
         _model(bad)
+
+
+def test_write_preview_3d(tmp_path):
+    '''The 3D preview is a single HTML page with the units (and the temperature, when given) embedded.'''
+    import base64, json, re
+    from tapioca.inputs.svg import write_preview_3d
+    model = _model(Nx=81, Ny=31)
+    Nz = 31
+    T = np.linspace(1500, 0, Nz)[:, None, None] * np.ones((Nz, model.Ny, model.Nx))
+    fname = write_preview_3d(model, tmp_path / "preview_3d.html", T=T, facts=[("Experiment", "rifting")])
+    html = open(fname).read()
+    assert "/*DATA*/" not in html
+    data = json.loads(re.search(r"const D = (\{.*?\});\n", html).group(1))
+    assert (data["nx"], data["ny"], data["nz"]) == (81, 31, 31)
+    units = np.frombuffer(base64.b64decode(data["units"]), dtype=np.uint8).reshape(31, 31, 81)
+    labels = [layer["label"] for layer in data["layers"]]
+    assert labels[units[0, 0, 0]] == "air" and labels[units[-1, 0, 0]] != "air"  # top row first
+    assert data["views"][0][1] == 0.0 and any("weak_seed" in v[0] for v in data["views"])
+    T_page = np.frombuffer(base64.b64decode(data["T"]), dtype="<u2").reshape(31, 31, 81)
+    assert T_page[0, 0, 0] == 0 and T_page[-1, 0, 0] == 1500
+    no_T = write_preview_3d(model, tmp_path / "units_only.html")
+    assert '"T":null' in open(no_T).read()

@@ -1132,7 +1132,9 @@ def _main():
                 print(f"Warning: the cross-section was drawn without temperature and velocity ({err})")
                 plot_setup_3d(model, args.plot, scenario=False)
             plot_map_view(model, f"{root}_map{ext or '.png'}")
-            print(f"Wrote {args.plot} and {root}_map{ext or '.png'}")
+            from .preview_3d import write_preview_3d
+            write_preview_3d(model, f"{root}_preview_3d.html")  # units only: no temperature here
+            print(f"Wrote {args.plot}, {root}_map{ext or '.png'} and {root}_preview_3d.html")
         return
 
     layers = layers_from_svg(args.svg, Lx, Lz, Nx, dz=sampling, setup_id=args.setup_id, min_thickness=min_thickness)

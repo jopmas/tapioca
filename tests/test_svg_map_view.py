@@ -355,3 +355,18 @@ def test_write_preview_3d(tmp_path):
     assert T_page[0, 0, 0] == 0 and T_page[-1, 0, 0] == 1500
     no_T = write_preview_3d(model, tmp_path / "units_only.html")
     assert '"T":null' in open(no_T).read()
+
+
+def test_highlighted_layers(tmp_path):
+    '''Lithospheric mantle present in part of the domain (a craton) is highlighted; uniform layers are not.'''
+    from tapioca.inputs.svg import highlighted_layers
+    craton = ('<rect id="cr" inkscape:label="craton" x="0" y="40" width="800" height="100" style="fill:#a3b391">'
+              '<desc>dry olivine\nC = 1\nrho = 3330\nH = 0</desc></rect>'
+              '<rect id="gap" inkscape:label="gap" x="300" y="40" width="200" height="100" style="fill:#cfe2cd">'
+              '<desc>dry olivine\nC = 1\nrho = 3300\nH = 0</desc></rect>')
+    svg = _svg(tmp_path, '<rect id="g1" inkscape:label="gap" x="300" y="200" width="200" height="200"/>',
+               section_seed=False, templates=craton)
+    model = _model(svg, Nx=81, Ny=21)
+    assert highlighted_layers(model, asthenosphere_label="mantle") == ["craton"]
+    assert highlighted_layers(model, labels=[]) == []
+    assert highlighted_layers(_model()) == []  # rifting_offset_seeds: uniform lithosphere

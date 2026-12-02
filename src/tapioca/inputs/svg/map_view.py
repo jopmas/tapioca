@@ -51,7 +51,7 @@ from .reader import (SVG_NS, INKSCAPE_LABEL, SHAPE_TAGS, MAP_LABEL, SAMPLING, FU
                      unit_layer, layers_to_builder, asthenosphere_indices,
                      column_runs, stack_from_columns)
 
-__all__ = ["PLAN_LABEL", "MAP_KEYS", "THERMAL_KEYS", "has_map_view", "read_map", "Layers3D", "layers3d_from_svg",
+__all__ = ["PLAN_LABEL", "MAP_KEYS", "THERMAL_KEYS", "highlighted_layers", "has_map_view", "read_map", "Layers3D", "layers3d_from_svg",
            "write_interfaces_3d", "plot_setup_3d", "plot_map_view", "write_scenario_3d"]
 
 PLAN_LABEL = "plan"  # label of the rectangle of the map view mapped to the domain in (x, y)
@@ -550,14 +550,17 @@ def plot_map_view(model, fname="map_view.png", sections=None, dz=500.0):
     return fname
 
 
-def _body_prisms(model):
+def _body_prisms(model, asthenosphere_label="asthenosphere"):
     '''
     One prism per footprint, to draw the bodies in 3D: (label, outline of the footprint [km], depth of the top and
-    of the base [km], the means over the nodes of the footprint).
+    of the base [km], the means over the nodes of the footprint). Bodies with the material of the asthenosphere
+    are part of it (e.g. the mantle below a thinner lithosphere) and are not drawn, unless they have an excess of
+    temperature (dT, e.g. a plume).
     '''
+    ast = {model.layers[i].layer_label for i in asthenosphere_indices(model.layers, asthenosphere_label)}
     prisms = []
     for fp in model.footprints:
-        if not fp["mask"].any():
+        if not fp["mask"].any() or (fp["label"] in ast and fp.get("dT") is None):
             continue
         idx = layer_indices(model.layers, fp["label"])
         thick = [model.layers[k].interface - model.top(k) for k in idx]
@@ -573,22 +576,127 @@ def _body_prisms(model):
     return prisms
 
 
-def plot_block_3d(model, ax, exaggeration=None, zoom=1.0, elev=28, azim=-72):
+def highlighted_layers(model, labels=None, asthenosphere_label="asthenosphere", min_absent=0.1):
+    '''
+    Labels of the layers drawn as volumes in the 3D panel of the numerical setup (plot_block_3d). By default, the
+    layers of the lithospheric mantle (olivine rheologies, not the asthenosphere nor the bodies with its material)
+    that are not bodies of the map view and are present in part of the domain only (absent in at least min_absent
+    of the columns, so a narrow weak zone that cuts a layer does not count), e.g. cratons interrupted by a thinner
+    lithosphere. labels gives them instead (e.g. ["cratonic_lithospheric_mantle"]; [] for none).
+    '''
+    layers = model.layers
+    if labels is not None:
+        return [label for label in dict.fromkeys(layer.layer_label for layer in layers) if label in labels]
+    from ._variables import MANTLE_RHEOLOGIES
+    placed = {fp["label"] for fp in model.footprints}
+    ast = set(asthenosphere_indices(layers, asthenosphere_label))
+    out = []
+    for k, layer in enumerate(layers):
+        label = layer.layer_label
+        if label in out or label in placed or k in ast or layer.rheology_name not in MANTLE_RHEOLOGIES:
+            continue
+        thick = sum(layers[i].interface - model.top(i) for i in layer_indices(layers, label))
+        if (thick > 0).any() and (thick <= 0).mean() >= min_absent:
+            out.append(label)
+    return out
+
+
+def _layer_volume(model, label, max_cells=None):
+    '''
+    Polygons [km] of the volume of a layer (all its slots), on the cells of the nodes (each node is the centre of a
+    cell of dx by dy, cut at the sides of the domain, as the footprints take the nodes): its top where it is present,
+    merged along x in runs with the same depth, and the vertical walls where it ends inside the domain. Return
+    (polygons, outline, (x, y, top) of a point of its top), with outline the segments of its edges: the border of
+    its top and of its base, and the vertical edges at the corners of that border. max_cells is not used (kept for
+    compatibility).
+    '''
+    layers = model.layers
+    idx = layer_indices(layers, label)
+    thick = sum(layers[i].interface - model.top(i) for i in idx)
+    present = thick > 0
+    top = np.fmin.reduce([np.where(layers[i].interface - model.top(i) > 0, model.top(i), np.nan) for i in idx]) / 1e3
+    base = np.fmax.reduce([np.where(layers[i].interface - model.top(i) > 0, layers[i].interface, np.nan)
+                           for i in idx]) / 1e3
+    x, y = model.x / 1e3, model.y / 1e3
+    xe = np.r_[x[0], (x[:-1] + x[1:]) / 2, x[-1]]  # edges of the cells of the nodes
+    ye = np.r_[y[0], (y[:-1] + y[1:]) / 2, y[-1]]
+    Ny, Nx = present.shape
+    tq, bq = np.round(np.nan_to_num(top), 3), np.round(np.nan_to_num(base), 3)
+    polys, border = [], []
+
+    def runs(mask_row, *values):
+        '''Runs (i0, i1) of True in mask_row with the same values.'''
+        out, i = [], 0
+        while i < len(mask_row):
+            if not mask_row[i]:
+                i += 1
+                continue
+            j = i
+            while j + 1 < len(mask_row) and mask_row[j + 1] and all(v[j + 1] == v[i] for v in values):
+                j += 1
+            out.append((i, j))
+            i = j + 1
+        return out
+
+    for a in range(Ny):
+        y0, y1 = ye[a], ye[a + 1]
+        for i0, i1 in runs(present[a], tq[a], bq[a]):
+            t, d = -tq[a, i0], -bq[a, i0]
+            x0, x1 = xe[i0], xe[i1 + 1]
+            polys.append([(x0, y0, t), (x1, y0, t), (x1, y1, t), (x0, y1, t)])
+            # walls and border along y at the ends of the run (where the layer ends or its depth changes)
+            for k, xw, nb in ((i0, x0, i0 - 1), (i1, x1, i1 + 1)):
+                if nb < 0 or nb >= Nx or not present[a, nb]:
+                    if 0 <= nb < Nx:
+                        polys.append([(xw, y0, t), (xw, y1, t), (xw, y1, d), (xw, y0, d)])
+                    border.append(((xw, y0), (xw, y1), t, d))
+        # walls and border along x towards the rows south (a - 1) and north (a + 1)
+        for nb, yw in ((a - 1, y0), (a + 1, y1)):
+            out = present[a] & ~(present[nb] if 0 <= nb < Ny else np.zeros(Nx, bool))
+            for i0, i1 in runs(out, tq[a], bq[a]):
+                t, d = -tq[a, i0], -bq[a, i0]
+                x0, x1 = xe[i0], xe[i1 + 1]
+                if 0 <= nb < Ny:
+                    polys.append([(x0, yw, t), (x1, yw, t), (x1, yw, d), (x0, yw, d)])
+                border.append(((x0, yw), (x1, yw), t, d))
+    outline = [[(p0[0], p0[1], t), (p1[0], p1[1], t)] for p0, p1, t, d in border]
+    outline += [[(p0[0], p0[1], d), (p1[0], p1[1], d)] for p0, p1, t, d in border]
+    # vertical edges where the border turns (a vertex shared by a border edge along x and one along y)
+    turns = {}
+    for p0, p1, t, d in border:
+        along = "x" if p0[1] == p1[1] else "y"
+        for p in (p0, p1):
+            key = (round(p[0], 6), round(p[1], 6))
+            turns.setdefault(key, [set(), t, d])[0].add(along)
+            turns[key][1], turns[key][2] = max(turns[key][1], t), min(turns[key][2], d)
+    outline += [[(px, py, t), (px, py, d)] for (px, py), (dirs, t, d) in turns.items() if len(dirs) == 2]
+    # point of the label: a present node near the north-west corner, a little inside the domain
+    jn, inn = np.nonzero(present)
+    tx, ty = 0.08 * model.Lx / 1e3, 0.9 * model.Ly / 1e3
+    n = int(np.argmin((model.x[inn] / 1e3 - tx) ** 2 + (model.y[jn] / 1e3 - ty) ** 2))
+    anchor = (model.x[inn[n]] / 1e3, model.y[jn[n]] / 1e3, -top[jn[n], inn[n]])
+    return polys, outline, anchor
+
+
+def plot_block_3d(model, ax, exaggeration=None, zoom=1.0, elev=28, azim=-72, highlight=None):
     '''
     Draw the 3D domain on a 3D axes: the layers on its vertical faces (the face at y = 0, the cross-section drawn
     in the SVG, outlined in blue) and the bodies of the map view as prisms. exaggeration is the vertical
     exaggeration (default: the depth is drawn as 30% of the largest horizontal side). zoom enlarges the block in
     its axes (matplotlib leaves a wide margin around 3D axes). elev and azim give the view (orthographic): the
-    face at y = 0 seen almost from the front and from above.
+    face at y = 0 seen almost from the front and from above. The layers of highlight (labels; by default
+    highlighted_layers, e.g. a cratonic lithosphere present in part of the domain) are drawn as opaque volumes.
+    Return the vertical exaggeration.
     '''
-    from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+    from mpl_toolkits.mplot3d.art3d import Poly3DCollection, Line3DCollection
+    highlight = highlighted_layers(model, highlight)
     Lx, Ly, Lz = model.Lx / 1e3, model.Ly / 1e3, model.Lz / 1e3
     x, y = model.x / 1e3, model.y / 1e3
     if exaggeration is None:
         exaggeration = max(1.0, 0.3 * max(Lx, Ly) / Lz)
     ax.computed_zorder = False  # faces first, then the bodies, seen through the faces
 
-    def face(i, along, coord, fixed, alpha):
+    def face(i, along, coord, fixed, alpha, zorder=1):
         '''Polygon of layer i on a vertical face: along x (fixed y) or along y (fixed x).'''
         if along == "x":
             iy = 0 if fixed == 0 else -1
@@ -598,13 +706,29 @@ def plot_block_3d(model, ax, exaggeration=None, zoom=1.0, elev=28, azim=-72):
             ix = 0 if fixed == 0 else -1
             top, base = model.top(i)[:, ix] / 1e3, model.layers[i].interface[:, ix] / 1e3
             pts = [(fixed, c, -t) for c, t in zip(coord, top)] + [(fixed, c, -b) for c, b in zip(coord[::-1], base[::-1])]
-        return Poly3DCollection([pts], facecolor=model.layers[i].color, edgecolor="none", alpha=alpha, zorder=1)
+        return Poly3DCollection([pts], facecolor=model.layers[i].color, edgecolor="none", alpha=alpha, zorder=zorder)
 
+    from ._variables import MANTLE_RHEOLOGIES
+    # faces of the domain seen from the outside (in front of everything inside it) or from the inside
+    eye = np.array([np.cos(np.radians(elev)) * np.cos(np.radians(azim)),
+                    np.cos(np.radians(elev)) * np.sin(np.radians(azim)), np.sin(np.radians(elev))])
+    front = {"south": eye[1] < 0, "north": eye[1] > 0, "west": eye[0] < 0, "east": eye[0] > 0}
     for i in range(len(model.layers)):
-        ax.add_collection3d(face(i, "x", x, Ly, 0.25))     # back face
-        ax.add_collection3d(face(i, "y", y, 0.0, 0.25))    # west face
-        ax.add_collection3d(face(i, "y", y, Lx, 0.35))     # east face
-        ax.add_collection3d(face(i, "x", x, 0.0, 0.55))    # front face: the cross-section of the SVG
+        strong = model.layers[i].layer_label in highlight
+        # crust and sediments (neither mantle nor air), with the same transparency: over the volumes of the mantle,
+        # and on the faces in front, over the bodies too (matplotlib orders the surfaces by zorder, not by depth)
+        crust = bool(highlight) and model.layers[i].rheology_name not in MANTLE_RHEOLOGIES + ["air"]
+        z = {side: (6 if front[side] else 4) if crust else 1 for side in front}
+        ax.add_collection3d(face(i, "x", x, Ly, 0.25, z["north"]))     # back face
+        ax.add_collection3d(face(i, "y", y, 0.0, 0.25, z["west"]))     # west face
+        ax.add_collection3d(face(i, "y", y, Lx, 0.9 if strong else 0.35, z["east"]))     # east face
+        ax.add_collection3d(face(i, "x", x, 0.0, 0.9 if strong else 0.55, z["south"]))   # front face: the SVG section
+    for label in highlight:  # volumes of the highlighted layers, between the faces and the bodies
+        polys, outline, _ = _layer_volume(model, label)
+        color = next(layer.color for layer in model.layers if layer.layer_label == label)
+        ax.add_collection3d(Poly3DCollection(polys, facecolor=color, edgecolor=color, linewidths=0.2, alpha=0.95,
+                                             zorder=3))
+        ax.add_collection3d(Line3DCollection(outline, colors="k", linewidths=0.3, zorder=4))
     for label, outline, top, base in _body_prisms(model):
         color = next(layer.color for layer in model.layers if layer.layer_label == label)
         upper = [(px, py, -top) for px, py in outline]
@@ -612,13 +736,21 @@ def plot_block_3d(model, ax, exaggeration=None, zoom=1.0, elev=28, azim=-72):
         sides = [[upper[k], upper[(k + 1) % len(upper)], lower[(k + 1) % len(lower)], lower[k]] for k in range(len(upper))]
         ax.add_collection3d(Poly3DCollection([upper, lower] + sides, facecolor=color, edgecolor="k", linewidths=0.3,
                                              alpha=1.0, zorder=5))
-    # edges of the domain and outline of the cross-section at y = 0
-    corners = [(0, 0), (Lx, 0), (Lx, Ly), (0, Ly)]
-    for (ax0, ay0), (ax1, ay1) in zip(corners, corners[1:] + corners[:1]):
-        for depth in (0.0, -Lz):
-            ax.plot([ax0, ax1], [ay0, ay1], [depth, depth], color="0.4", lw=0.8, zorder=6)
-    for cx, cy in corners:
-        ax.plot([cx, cx], [cy, cy], [0, -Lz], color="0.4", lw=0.8, zorder=6)
+    # edges of the domain (dashed: the three behind the block, at its corner farthest from the viewer) and outline
+    # of the cross-section at y = 0
+    eye = np.array([np.cos(np.radians(elev)) * np.cos(np.radians(azim)),
+                    np.cos(np.radians(elev)) * np.sin(np.radians(azim)), np.sin(np.radians(elev))])
+    box = np.array([Lx, Ly, Lz * exaggeration])
+    corner3 = [np.array(c) for c in np.ndindex(2, 2, 2)]  # 0/1 along x, y, z (z: 0 at the base)
+    hidden = min(corner3, key=lambda c: float(np.dot((c - 0.5) * box / box.max(), eye)))
+    for c in corner3:
+        for k in range(3):
+            if c[k] == 0:
+                c2 = c.copy()
+                c2[k] = 1
+                pts = [(p[0] * Lx, p[1] * Ly, (p[2] - 1) * Lz) for p in (c, c2)]
+                behind = (c == hidden).all() or (c2 == hidden).all()
+                ax.plot(*zip(*pts), color="0.4", lw=0.8, ls=(0, (4, 3)) if behind else "-", zorder=6)
     ax.plot([0, Lx, Lx, 0, 0], [0, 0, 0, 0, 0], [0, 0, -Lz, -Lz, 0], color="tab:blue", lw=1.8, zorder=7)
     ax.text(0, 0, 0, "  cross-section at y = 0 (b)", color="tab:blue", fontsize=9, zorder=8)
 
@@ -640,13 +772,14 @@ def plot_block_3d(model, ax, exaggeration=None, zoom=1.0, elev=28, azim=-72):
     return exaggeration
 
 
-def plot_setup_3d(model, fname="numerical_setup.png", scenario=None, exaggeration=None):
+def plot_setup_3d(model, fname="numerical_setup.png", scenario=None, exaggeration=None, highlight=None):
     '''
     Numerical setup of a 3D scenario: (a) the 3D domain, with the layers on its faces and the bodies of the map
     view (plot_block_3d), and (b) the numerical setup of its cross-section at y = 0 (SVGScenario.plot_setup: layers
     with their properties, weak seed, temperature and yield strength profiles and velocity boundary conditions).
     scenario is the SVGScenario of the cross-section; by default it is built from model.svg_file with
-    section=True. Without it (scenario=False), (b) is the layers of the cross-section only.
+    section=True. Without it (scenario=False), (b) is the layers of the cross-section only. highlight: labels of the
+    layers drawn as volumes in (a) (default: highlighted_layers, e.g. cratons present in part of the domain).
     '''
     import os
     import tempfile
@@ -676,7 +809,7 @@ def plot_setup_3d(model, fname="numerical_setup.png", scenario=None, exaggeratio
     ax2d.imshow(image)
     ax2d.set_axis_off()
     zoom = 1.0
-    exaggeration = plot_block_3d(model, ax3d, exaggeration, zoom=zoom)
+    exaggeration = plot_block_3d(model, ax3d, exaggeration, zoom=zoom, highlight=highlight)
 
     # the block as wide as the domain of (b) (FRAME_2D of the width of its image): its zoom and the height of (a)
     # are adjusted from the projected corners of the block, a few times since they depend on each other
@@ -697,6 +830,7 @@ def plot_setup_3d(model, fname="numerical_setup.png", scenario=None, exaggeratio
         ax2d.set_position(gs[1].get_position(fig))
     fig.canvas.draw()
     _label_bodies(model, ax3d)
+    _label_layers(model, ax3d, highlighted_layers(model, highlight))
 
     # titles of the panels aligned at the left edge of the figure
     spacing = [f"dx = {model.Lx / (model.Nx - 1) / 1e3:g} km", f"dy = {model.Ly / (model.Ny - 1) / 1e3:g} km"]
@@ -733,6 +867,23 @@ def _label_bodies(model, ax):
         ax.annotate(f"{title}\n{top - surface:.0f}-{base - surface:.0f} km deep", (px, py),
                     xytext=(8, 12 if north else -14), textcoords="offset points", fontsize=8,
                     ha="left", va="bottom" if north else "top", zorder=9,
+                    arrowprops=dict(arrowstyle="-", lw=0.6, color="0.2", shrinkA=0, shrinkB=1))
+
+
+def _label_layers(model, ax, labels):
+    '''Label of each highlighted layer of the 3D panel (title, depth below the surface), at its north-west end.'''
+    from mpl_toolkits.mplot3d import proj3d
+    surface = _surface_depth(model)
+    for label in labels:
+        layer = next(l for l in model.layers if l.layer_label == label)
+        idx = layer_indices(model.layers, label)
+        thick = sum(model.layers[i].interface - model.top(i) for i in idx)
+        top = np.nanmedian(np.fmin.reduce([np.where(thick > 0, model.top(i), np.nan) for i in idx])) / 1e3
+        base = np.nanmedian(np.fmax.reduce([np.where(thick > 0, model.layers[i].interface, np.nan) for i in idx])) / 1e3
+        _, _, (ax_, ay_, az_) = _layer_volume(model, label, max_cells=(4, 4))
+        px, py, _ = proj3d.proj_transform(ax_, ay_, az_, ax.get_proj())
+        ax.annotate(f"{layer.title}\n{top - surface:.0f}-{base - surface:.0f} km deep", (px, py), xytext=(14, 10),
+                    textcoords="offset points", fontsize=8, ha="left", va="bottom", zorder=9,
                     arrowprops=dict(arrowstyle="-", lw=0.6, color="0.2", shrinkA=0, shrinkB=1))
 
 

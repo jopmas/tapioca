@@ -119,7 +119,8 @@ from .refined_mesh import refined_nodes, regrid_inputs
 from ... import __version__
 from .reader import (SVGInputError, SETUP_LABEL, MIN_THICKNESS, SAMPLING, EXPERIMENT_KEYS, SVG_VERSION, INKSCAPE_VERSION,
                      svg_versions, read_setup, layers_from_svg, layers_to_builder, points_from_spacing, parse_quantity,
-                     layer_indices, slot_thickness, layer_thickness, unit_layer, MAP_LABEL)
+                     layer_indices, slot_thickness, layer_thickness, unit_layer, MAP_LABEL,
+                     asthenosphere_indices)
 from .map_view import has_map_view
 
 # (setting, minimum, value must be greater than the minimum): used in param.txt and in the initial temperature
@@ -816,11 +817,14 @@ class SVGScenario(SVGChecks, VerboseExtension):
         scenario) it is that slot in every column. In a deformed state (e.g. the final state of a simulation)
         the asthenosphere may get more than one slot, with zero thickness in most columns, and the highest one
         would put the LAB at the base of the crust there; a lithospheric body inside the asthenosphere (e.g. a
-        drip) stays below the LAB. Columns without asthenosphere take the highest asthenosphere slot.
+        drip) stays below the LAB. Columns without asthenosphere take the highest asthenosphere slot. Bodies with
+        the material of the asthenosphere (e.g. the hot mantle below a ridge axis) are asthenosphere slots too.
         '''
         idx_lab = np.full(self.Nx, self.idx_ast)
         found = np.zeros(self.Nx, dtype=bool)
-        for i in sorted(layer_indices(self.layers, self.asthenosphere_label), reverse=True):
+        ## NOTE (Claude): bodies with the material of the asthenosphere (e.g. the mantle below a ridge axis) count as
+        ## asthenosphere (asthenosphere_indices); with only the asthenosphere layer it is the same as before
+        for i in sorted(asthenosphere_indices(self.layers, self.asthenosphere_label), reverse=True):
             filled = ~found & (slot_thickness(self.layers, i, np.arange(self.Nx)) > 0)
             idx_lab[filled] = i
             found |= filled

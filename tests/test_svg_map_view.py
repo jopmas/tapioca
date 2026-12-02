@@ -145,9 +145,9 @@ def test_template_needs_depth(tmp_path):
 @pytest.mark.parametrize("shape, message", [
     ('<rect id="c1" inkscape:label="crust" x="0" y="0" width="100" height="100"/>', "continuous layer"),
     ('<rect id="s1" inkscape:label="weak_seed" x="0" y="0" width="100" height="100"><desc>rho = 2</desc></rect>',
-     "only accepts depth and h"),
+     "only accepts depth, h, shape, dT"),
     ('<rect id="s1" inkscape:label="weak_seed" x="0" y="0" width="100" height="100"><desc>wet quartz</desc></rect>',
-     "only accepts depth and h"),
+     "only accepts depth, h, shape, dT"),
     ('<rect id="g1" inkscape:label="ghost" x="0" y="0" width="100" height="100"/>', "no unit with this label"),
 ])
 def test_map_errors(tmp_path, shape, message):
@@ -257,3 +257,79 @@ def test_write_scenario_3d_zero_thickness_layers(tmp_path):
               (out / "param.txt").read_text().splitlines() if "=" in line and not line.startswith("#"))}
     assert int(params["magmatic_layer"]) == len(labels) - 2
     assert int(params["n_interfaces"]) == len(labels) - 1
+
+
+def test_write_scenario_3d_temperature_per_row(tmp_path):
+    '''
+    The temperature follows the lithosphere of each row: a body with the material of the asthenosphere (the hot
+    mantle below a ridge axis) placed at x = 200 km for y < 200 km and at x = 600 km for y > 200 km moves the LAB;
+    a plume template with dT = 200 oC (Gaussian) heats the base.
+    '''
+    from tapioca.inputs.svg import write_scenario_3d
+    mantle = "<desc>dry olivine\nC = 1\nrho = 3300\nH = 0</desc>"
+    ridge = f'<rect id="ridge" inkscape:label="ridge" x="180" y="15" width="40" height="25" style="fill:#f00">{mantle}</rect>'
+    plume = f'<rect id="tp" inkscape:label="plume" x="900" y="0" width="10" height="10">{mantle}</rect>'
+    shapes = ('<rect id="r1" inkscape:label="ridge" x="180" y="200" width="40" height="200"/>'
+              '<rect id="r2" inkscape:label="ridge" x="580" y="0" width="40" height="200"/>'
+              '<circle id="p1" inkscape:label="plume" cx="600" cy="300" r="50">'
+              '<desc>depth = 140 km\nh = 50 km\ndT = 200 oC\ndT_profile = gaussian</desc></circle>'
+              '<path id="w1" inkscape:label="weak_seed" d="M 200,200 H 600" style="fill:none;stroke:#000;stroke-width:20">'
+              '<desc>depth = 0 km\nh = 20 km</desc></path>')
+    seed = ('<rect id="ts" inkscape:label="weak_seed" x="900" y="20" width="10" height="5">'
+            '<desc>wet quartz\nC = 0.1\nrho = 2800\nH = 0</desc></rect>')
+    svg = _svg(tmp_path, shapes, section_seed=False, templates=ridge + plume + seed,
+               setup_extra="Ly = 400 km\ndy = 20 km\ndz = 5 km\nregime = rifting\nvelocity = 1 cm/yr")
+    out = tmp_path / "inputs"
+    with quiet():
+        scenario = SVGScenario(svg, section=True, asthenosphere_label="mantle", verbose=False)
+        model = write_scenario_3d(svg, out, scenario=scenario, plots=False, scripts=False, zip_inputs=False,
+                                  verbose=False)
+    Nx, Ny, Nz = model.Nx, model.Ny, scenario.Nz
+    T = np.loadtxt(out / "input_temperature_0.txt").reshape(Nz, Ny, Nx)
+    depth = np.linspace(model.Lz, 0, Nz) / 1e3
+    k = int(np.argmin(abs(depth - 30)))  # 20 km below the surface (10 km of air)
+    i = lambda x: int(np.argmin(abs(model.x / 1e3 - x)))
+    j = lambda y: int(np.argmin(abs(model.y / 1e3 - y)))
+    assert T[k, j(0), i(200)] > T[k, j(0), i(600)] + 200     # ridge at x = 200 km in the south
+    assert T[k, j(400), i(600)] > T[k, j(400), i(200)] + 200  # and at x = 600 km in the north
+    # the row y = 0 is the cross-section of the SVG
+    assert np.allclose(T[:, 0, :], scenario.T, atol=1e-6)
+    # plume: +200 oC at its centre (base of the domain), nothing far from it
+    base = T[0] - T[0, j(390), i(20)]
+    assert abs(base[j(100), i(600)] - 200) < 1 and abs(base[j(100), i(300)]) < 1e-6
+    assert 0 < base[j(140), i(600)] < 100  # Gaussian: r = 40 km of R = 50 km
+    # the weak seed of the transform: top at the surface (depth = 0 km)
+    top, bottom = _seed(model, 400, 200)
+    assert (top, bottom) == (10.0, 30.0)
+
+
+def test_map_depth_zero_and_dT_errors(tmp_path):
+    '''depth = 0 km is the surface; negative depths and unknown dT profiles are refused.'''
+    from tapioca.inputs.svg.map_view import _parse_map_description
+    assert _parse_map_description("depth = 0 km", "w")["depth"] == 0.0
+    assert _parse_map_description("dT = 150", "w")["dT"] == 150.0
+    with pytest.raises(SVGInputError, match="zero"):
+        _parse_map_description("depth = -5 km", "w")
+    with pytest.raises(SVGInputError, match="dT_profile"):
+        _parse_map_description("dT = 100 oC\ndT_profile = cone", "w")
+
+
+def test_ellipsoid_body(tmp_path):
+    '''shape = ellipsoid: the thickness of a template follows an ellipsoid; only templates can have it.'''
+    mantle = "<desc>dry olivine\nC = 1\nrho = 3300\nH = 0</desc>"
+    plume = f'<ellipse id="tp" inkscape:label="plume" cx="900" cy="50" rx="20" ry="10">{mantle}</ellipse>'
+    shapes = ('<circle id="p1" inkscape:label="plume" cx="400" cy="200" r="100">'
+              '<desc>depth = 90 km\nh = 80 km\nshape = ellipsoid</desc></circle>')
+    svg = _svg(tmp_path, shapes, section_seed=False, templates=plume,
+               setup_extra="Ly = 400 km\ndy = 10 km\ndz = 5 km")
+    model = _model(svg, Nx=81, Ny=41)
+    top, base = _seed(model, 400, 200, "plume")   # centre: 10 km of air + 90 + 40 = 140 km, semi-axis 40 km
+    assert (top, base) == (100.0, 180.0)
+    top, base = _seed(model, 460, 200, "plume")   # rho = 0.6: half thickness 40 * 0.8 = 32 km
+    assert (top, base) == (108.0, 172.0)
+    top, base = _seed(model, 400, 280, "plume")   # rho = 0.8: 40 * 0.6 = 24 km
+    assert (top, base) == (116.0, 164.0)
+    bad = _svg(tmp_path, '<rect id="s1" inkscape:label="weak_seed" x="380" y="0" width="20" height="400">'
+                         '<desc>shape = ellipsoid</desc></rect>')
+    with pytest.raises(SVGInputError, match="templates"):
+        _model(bad)

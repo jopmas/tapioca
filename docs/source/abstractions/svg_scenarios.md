@@ -232,11 +232,12 @@ flowchart LR
 
 > **Status:** `tapioca-svg` writes all the input files of a 3D scenario (`map_view.write_scenario_3d`, for Mandyoc
 > with `dimensions = 3`, e.g. mandyocjll): the cross-section at y = 0 is built as a 2D scenario
-> (`SVGScenario(section=True)`), its temperature and velocity are extruded along y (vy = 0), `param.txt` gets
+> (`SVGScenario(section=True)`), its velocity is extruded along y (vy = 0), the temperature is solved in each row y
+> with the layers of that row (`_temperature_3d`, below), `param.txt` gets
 > `dimensions = 3`, `ny`, `ly` and free slip on the front and back faces, and `interfaces.txt` is the 3D one. The
 > layers of zero thickness of the cross-section (basalt of `magmatism_extraction`, sediments of `sediment_layer`,
 > water) are added to the 3D stack with their IDs. `--dy` changes the resolution along y. `tapioca-svg-interfaces`
-> writes only the `interfaces.txt` and the figures. The temperature and the velocity do not change along y.
+> writes only the `interfaces.txt` and the figures. The velocity does not change along y.
 > Example: `examples/svg_scenarios_3d/rifting_offset_seeds/rifting_offset_seeds.svg`.
 
 A 3D scenario is drawn as a 2D scenario plus, when needed, a **map view** of the domain. Without the map view, the
@@ -293,8 +294,26 @@ flowchart LR
     gives the profile, as a template, and there is no warning; drawing it outside the domain, with the templates,
     makes this clear. A template drawn outside the domain has no depth, so each of its shapes in the map view must
     give `depth` (otherwise `SVGInputError`).
+*   **Temperature along y:** each row y is solved as the cross-section (steady-state conduction from 0 °C at the
+    surface to 1350 °C at the LAB, adiabat below), with the layers of that row; rows with the same layers are solved
+    once. The LAB is the top of the first asthenosphere slot below the surface, where the asthenosphere slots are
+    the asthenosphere and the bodies with its material (`reader.asthenosphere_indices`). So the hot mantle below a
+    ridge axis, drawn as a body with the description of the asthenosphere, can be placed in the map view: ridge
+    segments offset by a transform fault get their own thermal structure (example: `rft_transform`, after Zhang et
+    al., 2026). Scenarios whose temperature is not solved from the layers (preset, `custom_temp_field`, isothermal)
+    keep the temperature of the cross-section, extruded along y.
+*   **Excess temperature of a body:** a shape of the map view may give `dT = 200 oC`, added to the initial
+    temperature in the body (e.g. a mantle plume, a body with the material of the asthenosphere: a passive tracer
+    whose buoyancy is thermal). With `dT_profile = gaussian` the excess is `dT exp(-(r / (R / 2.35))^2)`, with r the
+    distance to the centre of the footprint and R its radius (of the circle of the same area); the default is
+    `uniform`. A body that reaches the base keeps its excess there with `bottom_temperature = fixed`.
+*   **Ellipsoidal bodies:** `shape = ellipsoid` in a shape of the map view (a template, drawn outside the domain)
+    makes the body an ellipsoid instead of a box: horizontal semi-axes from the bounding box of the footprint (a
+    circle or an ellipse aligned with x and y), vertical semi-axis h / 2, centre h / 2 below `depth`. A part below
+    the base of the domain is cut. With `dT_profile = gaussian` the excess of temperature is an ellipsoidal
+    Gaussian, `dT exp(-(2.35 rho)^2)`, with rho = 1 on the ellipsoid.
 *   **Depth and thickness of each shape:** the description of a shape of the map view may give
-    `depth = ... km`, the depth of the top of the body below the surface (the top of the solid layers, the base of
+    `depth = ... km` (0 is the surface), the depth of the top of the body below the surface (the top of the solid layers, the base of
     the sticky air or of the water), and `h = ... km`, its thickness. They hold for the whole shape and replace the
     values of the cross-section, so two segments of the same seed may be at different depths. Without them, the
     shape takes the depth and thickness that the body has in the cross-section at y = 0 (after `rescale_thickness`).

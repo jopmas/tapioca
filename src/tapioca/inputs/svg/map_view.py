@@ -11,6 +11,13 @@ cross-section (weak seeds, basins, ...), which give the footprint of those bodie
     - the description of a shape of the map view may give "depth = 12 km", the depth of the top of the body below
       the surface (the base of the sticky air), and "h = 6 km", its thickness; they replace the ones of the
       cross-section for that shape. Without them, the shape takes the depth and thickness of the cross-section;
+    - it may also give "dT = 200 oC", an excess of the initial temperature in the body (e.g. a mantle plume), uniform
+      or, with "dT_profile = gaussian", dT * exp(-(r / (R / 2.35))^2), with r the distance to the centre of the
+      footprint and R its radius (radius of the circle of the same area);
+    - "shape = ellipsoid" (a body drawn outside the domain, a template) makes the body an ellipsoid instead of a box:
+      its horizontal semi-axes are those of the bounding box of the footprint (a circle or an ellipse aligned with x
+      and y), the vertical one is h / 2, and its centre is h / 2 below its top (depth); with dT_profile = gaussian
+      the excess of temperature is an ellipsoidal Gaussian, dT * exp(-(2.35 rho)^2), rho = 1 on the ellipsoid;
     - bodies without footprint are extruded along y; continuous layers (units that reach both sides of the
       cross-section) can not have a footprint;
     - a body that is not in the cross-section (a template drawn outside the domain) needs depth in every shape.
@@ -26,7 +33,9 @@ or
     model = layers3d_from_svg("scenario_3d.svg", setup)
     write_interfaces_3d(model, "interfaces.txt")
 '''
+import contextlib
 import copy
+import io
 import xml.etree.ElementTree as ET
 import numpy as np
 import matplotlib.pyplot as plt
@@ -38,15 +47,20 @@ from ..checks import SVGInputError
 from .reader import read_setup
 from .reader import (SVG_NS, INKSCAPE_LABEL, SHAPE_TAGS, MAP_LABEL, SAMPLING, FULL_WIDTH_TOL, layers_from_svg,
                      layer_indices,
-                     layer_material, map_elements, parse_thickness, path_contains, shape_to_mplpath, unit_layer,
+                     layer_material, map_elements, parse_thickness, parse_quantity, path_contains, shape_to_mplpath,
+                     unit_layer, layers_to_builder, asthenosphere_indices,
                      column_runs, stack_from_columns)
 
-__all__ = ["PLAN_LABEL", "MAP_KEYS", "has_map_view", "read_map", "Layers3D", "layers3d_from_svg",
+__all__ = ["PLAN_LABEL", "MAP_KEYS", "THERMAL_KEYS", "has_map_view", "read_map", "Layers3D", "layers3d_from_svg",
            "write_interfaces_3d", "plot_setup_3d", "plot_map_view", "write_scenario_3d"]
 
 PLAN_LABEL = "plan"  # label of the rectangle of the map view mapped to the domain in (x, y)
 FRAME_2D = 0.88  # width of the domain in the image of the numerical setup of a cross-section (fraction of its width)
-MAP_KEYS = ("depth", "h")  # keys of the description of a shape of the map view
+MAP_KEYS = ("depth", "h")  # keys of the description of a shape of the map view: lengths
+SHAPE_KEYS = ("shape",)  # box (default) or ellipsoid
+SHAPES = ("box", "ellipsoid")
+THERMAL_KEYS = ("dT", "dT_profile")  # and the excess of initial temperature of the body
+DT_PROFILES = ("uniform", "gaussian")
 # parameters of interfaces.txt, in the order of MandyocBuilder.export_interfaces
 INTERFACE_KEYS = ("C", "rho", "H", "A", "n", "Q", "V", "k", "weakening_seed", "cohesion_min", "cohesion_max",
                   "friction_angle_min", "friction_angle_max")
@@ -58,20 +72,39 @@ def has_map_view(svg_file):
 
 
 def _parse_map_description(text, where):
-    '''depth and h [m] of the description of a shape of the map view (None when not given).'''
-    values = dict(depth=None, h=None)
+    '''
+    depth and h [m], shape, dT [oC] and dT_profile of the description of a shape of the map view (None when not
+    given; shape is box and dT_profile is uniform by default).
+    '''
+    values = dict(depth=None, h=None, shape="box", dT=None, dT_profile="uniform")
+    keys = MAP_KEYS + SHAPE_KEYS + THERMAL_KEYS
     for line in (text or "").splitlines():
         line = line.split("#")[0].strip()
         if not line:
             continue
         if "=" not in line:
             raise SVGInputError(f"{where}: unexpected line '{line}' in the description. The material of a body comes "
-                                f"from the cross-section; the map view only accepts {' and '.join(MAP_KEYS)}.")
+                                f"from the cross-section; the map view only accepts {', '.join(keys)}.")
         key, value = (s.strip() for s in line.split("=", 1))
-        if key not in MAP_KEYS:
+        if key not in keys:
             raise SVGInputError(f"{where}: unknown key '{key}'. The material of a body comes from the cross-section; "
-                                f"the map view only accepts {' and '.join(MAP_KEYS)}.")
-        values[key] = parse_thickness(value, where, key)
+                                f"the map view only accepts {', '.join(keys)}.")
+        if key == "dT":
+            values[key] = parse_quantity(value, "temperature", where, key, default_unit="oC")
+        elif key == "shape":
+            if value.lower() not in SHAPES:
+                raise SVGInputError(f"{where}: shape = {value}; use {' or '.join(SHAPES)}.")
+            values[key] = value.lower()
+        elif key == "dT_profile":
+            if value.lower() not in DT_PROFILES:
+                raise SVGInputError(f"{where}: dT_profile = {value}; use {' or '.join(DT_PROFILES)}.")
+            values[key] = value.lower()
+        elif key == "depth":  # 0: the top of the body is the surface
+            values[key] = parse_quantity(value, "length", where, key)
+            if values[key] < 0:
+                raise SVGInputError(f"{where}: depth must be zero (top at the surface) or positive.")
+        else:
+            values[key] = parse_thickness(value, where, key)
     return values
 
 
@@ -293,6 +326,12 @@ def layers3d_from_svg(svg_file, setup, sampling=None, min_thickness=None, verbos
     profiles = {label: _profile(section, label) for label in placed}
     for fp in footprints:
         prof = profiles[fp["label"]]
+        if fp["shape"] == "ellipsoid" and prof is not None:
+            raise SVGInputError(f"Shape '{fp['label']}' of the map view (id={fp['id']}): shape = ellipsoid is for "
+                                f"bodies drawn outside the domain (templates), not for bodies of the cross-section.")
+        if fp["shape"] == "ellipsoid":  # centre and horizontal semi-axes: bounding box of the footprint
+            (x0, y0), (x1, y1) = fp["path"].get_extents().get_points()
+            fp["ellipsoid"] = ((x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / 2, (y1 - y0) / 2)
         if prof is None:
             if fp["depth"] is None:
                 raise SVGInputError(f"Shape '{fp['label']}' of the map view (id={fp['id']}): the body is not in the "
@@ -321,6 +360,8 @@ def layers3d_from_svg(svg_file, setup, sampling=None, min_thickness=None, verbos
         fp["mask"] = mask = path_contains(fp["path"], pts, fp["fill_rule"]).reshape(Ny, Nx)
         # footprint that reaches a side (read_map): the rows between its end and that side take the x interval of its
         # last row, as fill_gaps fills the gaps of the cross-section
+        if fp["dT"] is not None:  # where the body is painted (depth of its top and base), for the temperature
+            fp["dT_top"], fp["dT_base"] = np.full((Ny, Nx), np.nan), np.full((Ny, Nx), np.nan)
         rows = np.nonzero(mask.any(axis=1))[0]
         if rows.size and fp["to_south"]:
             mask[:rows[0]] = mask[rows[0]]
@@ -339,8 +380,8 @@ def layers3d_from_svg(svg_file, setup, sampling=None, min_thickness=None, verbos
                   f"wins.")
             warned.add(fp["label"])
 
-    def paint(grid, fp, i0, i1):
-        '''Paint the body of the footprint fp on the columns i0..i1 of a row.'''
+    def paint(grid, fp, i0, i1, iy):
+        '''Paint the body of the footprint fp on the columns i0..i1 of the row iy.'''
         prof = profiles[fp["label"]]
         unit = index[fp["label"]]
         cols = np.arange(i0, i1 + 1)
@@ -348,6 +389,12 @@ def layers3d_from_svg(svg_file, setup, sampling=None, min_thickness=None, verbos
             h = fp["h"] if fp["h"] is not None else unit_of[fp["label"]].reference_thickness
             top = surface[cols] + fp["depth"]
             base = top + h
+            if fp["shape"] == "ellipsoid":
+                xc, yc, a, b = fp["ellipsoid"]
+                rho2 = ((x[cols] - xc) / a) ** 2 + ((y[iy] - yc) / b) ** 2
+                half = h / 2 * np.sqrt(np.clip(1.0 - rho2, 0.0, None))
+                top, base = top + h / 2 - half, top + h / 2 + half
+                fp["h_ellipsoid"] = h
         else:
             pcols, ptop, pbase = prof
             s = (x[cols] - x[i0]) / (x[i1] - x[i0]) if i1 > i0 else np.full(len(cols), 0.5)
@@ -358,6 +405,8 @@ def layers3d_from_svg(svg_file, setup, sampling=None, min_thickness=None, verbos
             new_ref = surface[cols] + fp["depth"] if fp["depth"] is not None else ref
             top = new_ref + (top - ref) * factor
             base = new_ref + (base - ref) * factor
+        if fp["dT"] is not None:
+            fp["dT_top"][iy, cols], fp["dT_base"][iy, cols] = top, base
         inside = (zdepth[:, None] >= top[None, :]) & (zdepth[:, None] < base[None, :])
         sub = grid[:, cols]
         sub[inside] = unit
@@ -372,7 +421,7 @@ def layers3d_from_svg(svg_file, setup, sampling=None, min_thickness=None, verbos
                 continue
             edges = np.diff(np.r_[0, row.astype(int), 0])
             for i0, i1 in zip(np.nonzero(edges == 1)[0], np.nonzero(edges == -1)[0] - 1):
-                paint(grid, fp, i0, i1)
+                paint(grid, fp, i0, i1, iy)
         columns.extend(column_runs(grid, dz, Lz))
 
     stack, unique, base = stack_from_columns(columns, Lz, row=Nx)
@@ -388,7 +437,7 @@ def layers3d_from_svg(svg_file, setup, sampling=None, min_thickness=None, verbos
     if verbose:
         print(f"3D domain: Lx = {Lx / 1e3:g} km, Ly = {Ly / 1e3:g} km, Lz = {Lz / 1e3:g} km, Nx = {Nx}, Ny = {Ny}")
         for fp in footprints:
-            extra = ", ".join(f"{k} = {fp[k] / 1e3:g} km" for k in MAP_KEYS if fp[k] is not None)
+            extra = _footprint_extra(fp)
             print(f"Footprint of '{fp['label']}' (id={fp['id']}): {fp['mask'].sum()} nodes"
                   + (f", {extra}" if extra else ", depth and thickness of the cross-section"))
         print(f"Distinct column patterns: {len(unique)}")
@@ -398,6 +447,16 @@ def layers3d_from_svg(svg_file, setup, sampling=None, min_thickness=None, verbos
         print(f"n_interfaces = {len(layers) - 1}   # put this in param.txt, with dimensions = 3, ny = {Ny}, "
               f"ly = {Ly:g}")
     return Layers3D(layers, x, y, Lx, Ly, Lz, section, footprints, svg_file=svg_file, Nz=setup.get("Nz"))
+
+
+def _footprint_extra(fp):
+    '''Values of the description of a shape of the map view, as text (empty when none is given).'''
+    extra = [f"{k} = {fp[k] / 1e3:g} km" for k in MAP_KEYS if fp[k] is not None]
+    if fp.get("shape", "box") != "box":
+        extra.append(f"shape = {fp['shape']}")
+    if fp.get("dT") is not None:
+        extra.append(f"dT = {fp['dT']:g} oC ({fp['dT_profile']})")
+    return ", ".join(extra)
 
 
 def write_interfaces_3d(model, fname="interfaces.txt", seed_label="weak_seed"):
@@ -730,6 +789,97 @@ def _add_zero_layers(model, scenario):
     return index_3d
 
 
+def _temperature_3d(model, scenario, index_3d, T2):
+    '''
+    Initial temperature (Nz, Ny, Nx) of a 3D scenario. Each row y is solved as the cross-section is
+    (SVGScenario.build_temperature: steady-state conduction in the lithosphere, from 0 oC at the surface to TP at
+    the LAB, and the mantle adiabat below it), with the layers of that row, so that the lithosphere that changes
+    along y (e.g. the hot mantle below ridge segments offset by a transform fault) has its own temperature. Rows
+    with the same layers are solved once. The LAB of each column is the top of the first asthenosphere slot below
+    the surface (reader.asthenosphere_indices: the asthenosphere and the bodies with its material).
+    Scenarios whose temperature is not solved from the layers (isothermal, preset_initial_temperature,
+    custom_temp_field) keep the temperature of the cross-section (T2, (Nz, Nx)), extruded along y.
+    Then the bodies of the map view with dT get their excess of temperature (_add_body_temperature).
+    '''
+    from ..generic_input_classes import TemperatureFieldBuilder
+    Nx, Ny, Nz = model.Nx, model.Ny, scenario.Nz
+    layers = model.layers
+    solved = not (scenario.isothermal or scenario.preset_initial_temperature is not None
+                  or scenario.custom_temp_field is not None)
+    if not solved:
+        print("Warning: the initial temperature is not solved from the layers (isothermal, preset_initial_temperature "
+              "or custom_temp_field): the temperature of the cross-section is extruded along y.")
+        T3 = np.repeat(T2[:, None, :], Ny, axis=1)
+    else:
+        surface_id = len(layers) - 2 if scenario.water_layer is None else index_3d(scenario.water_layer) - 1
+        ast = asthenosphere_indices(layers, scenario.asthenosphere_label)
+        T3 = np.empty((Nz, Ny, Nx))
+        done = {}
+        for j in range(Ny):
+            key = np.round([layer.interface[j] for layer in layers], 3).tobytes()
+            if key in done:
+                T3[:, j, :] = T3[:, done[key], :]
+                continue
+            done[key] = j
+            row = []
+            for layer in layers:
+                new = copy.copy(layer)
+                new.interface = layer.interface[j].copy()
+                row.append(new)
+            lab = np.full(Nx, np.nan)
+            for i in range(surface_id, -1, -1):  # from the surface down
+                top = row[i + 1].interface
+                new = np.isnan(lab) & (row[i].interface - top > 0) & (i in ast)
+                lab[new] = top[new]
+            lab = np.where(np.isnan(lab), row[min(max(ast) + 1, len(row) - 1)].interface if ast else model.Lz, lab)
+            with contextlib.redirect_stdout(io.StringIO()):  # the messages of the builders, once per row
+                builder = layers_to_builder(row, model.Lx, model.Lz, Nz=Nz, seed_label=scenario.seed_label)
+                builder.create_materials_fields()
+                tb = TemperatureFieldBuilder(builder, LAB_interface=-lab, surface_interface=surface_id,
+                                             c_cap=scenario.heat_capacity, g=-scenario.gravity_acceleration,
+                                             alpha=scenario.thermal_expansion_coefficient)
+                tb.apply_linear_temperature(t_pot=scenario.TP)
+                if scenario.temperature_solver == "2D":
+                    tb.solve_heat_2D()
+                else:
+                    tb.solve_heat_1D()
+                builder.create_temperature_field(tb)
+            T3[:, j, :] = builder.DTree.fields.temperature.values
+        if scenario.verbose:
+            print(f"Initial temperature solved in {len(done)} distinct rows y (of {Ny})")
+    _add_body_temperature(model, T3)
+    return T3
+
+
+def _add_body_temperature(model, T3):
+    '''Add the excess of temperature dT of the bodies of the map view (T3: (Nz, Ny, Nx), node k from the base).'''
+    Nz = T3.shape[0]
+    depth = np.linspace(model.Lz, 0.0, Nz)[:, None, None]  # depth of the nodes [m]
+    tol = 1.0e-6 * model.Lz
+    XX, YY = np.meshgrid(model.x, model.y)
+    for fp in model.footprints:
+        if fp.get("dT") is None:
+            continue
+        with np.errstate(invalid="ignore"):  # NaN: outside the body
+            inside = (depth >= fp["dT_top"][None] - tol) & (depth <= fp["dT_base"][None] + tol)
+        if fp["dT_profile"] == "gaussian" and fp.get("shape") == "ellipsoid":
+            xc, yc, a, b = fp["ellipsoid"]
+            centre = (fp["dT_top"] + fp["dT_base"]) / 2  # depth of the centre in each column
+            rho2 = ((XX - xc) / a) ** 2 + ((YY - yc) / b) ** 2
+            centre = np.nanmean(np.where(np.isfinite(centre), centre, np.nan)) if np.isfinite(centre).any() else 0.0
+            rho2 = rho2[None] + ((depth - centre) / (fp["h_ellipsoid"] / 2)) ** 2
+            T3 += np.where(inside, fp["dT"] * np.exp(-2.35 ** 2 * rho2), 0.0)
+            continue
+        if fp["dT_profile"] == "gaussian":
+            w = fp["mask"].astype(float)
+            xc, yc = (XX * w).sum() / w.sum(), (YY * w).sum() / w.sum()
+            R = np.sqrt(w.sum() * (model.x[1] - model.x[0]) * (model.y[1] - model.y[0]) / np.pi)
+            excess = fp["dT"] * np.exp(-((XX - xc) ** 2 + (YY - yc) ** 2) / (R / 2.35) ** 2)
+        else:
+            excess = np.full(XX.shape, fp["dT"])
+        T3 += np.where(inside, excess[None], 0.0)
+
+
 def _write_column(fname, values, header):
     '''Write an ASCII field of Mandyoc: 4 header lines and one value per line (fast for millions of nodes).'''
     with open(fname, "w") as f:
@@ -748,15 +898,17 @@ def write_scenario_3d(svg_file, output_dir=".", plots=True, scripts=True, system
     replaced:
 
       - interfaces.txt: the interfaces z(x, y) of layers3d_from_svg (write_interfaces_3d);
-      - input_temperature_0.txt: the initial temperature of the cross-section, extruded along y;
+      - input_temperature_0.txt: the initial temperature of each row y, solved as the one of the cross-section
+        with the layers of that row (_temperature_3d), plus the excess dT of the bodies of the map view;
       - input_velocity_0.txt: the velocity of the cross-section (vx, vz), extruded along y, with vy = 0;
       - param.txt: dimensions = 3, ny, ly and n_interfaces of the 3D stack; the front (y = 0) and back (y = Ly)
         faces with free slip (normal velocity fixed, tangential free) and the temperature condition of the left
         and right sides.
 
     The nodes of the ASCII fields follow Mandyoc: x first, then y, then z (node (k * Ny + j) * Nx + i). The
-    temperature and the velocity do not depend on y: the lithosphere of a 3D scenario is the one of its
-    cross-section (only the bodies of the map view change along y). vel_bc.txt and velz_bc.txt (2D) are removed.
+    velocity does not depend on y. The temperature follows the lithosphere of each row: the LAB moves with the
+    bodies of the map view that have the material of the asthenosphere (e.g. offset ridge segments); the
+    temperature of a scenario that is not solved from its layers (preset, custom_temp_field) is extruded along y. vel_bc.txt and velz_bc.txt (2D) are removed.
     The layers of zero thickness that SVGScenario adds at the top of the solid layers (the basalt of
     magmatism_extraction, the layers of sediments of sediment_layer, the water of water_layer) are added to the 3D
     stack at the same place, and their IDs in param.txt (magmatic_layer, water_interface) and in the files of the
@@ -794,9 +946,11 @@ def write_scenario_3d(svg_file, output_dir=".", plots=True, scripts=True, system
     scenario.sediment_layers, scenario.water_layer = saved
 
     write_interfaces_3d(model, path("interfaces.txt"), seed_label=scenario.seed_label)
-    # temperature and velocity of the cross-section (node k * Nx + i), extruded along y
+    # temperature of each row y (_temperature_3d), from the one of the cross-section (node k * Nx + i)
     T2 = np.loadtxt(path("input_temperature_0.txt")).reshape(Nz, Nx)
-    _write_column(path("input_temperature_0.txt"), np.repeat(T2[:, None, :], Ny, axis=1).ravel(), ("T1", "T2", "T3", "T4"))
+    model.T = _temperature_3d(model, scenario, index_3d, T2)
+    _write_column(path("input_temperature_0.txt"), model.T.ravel(), ("T1", "T2", "T3", "T4"))
+    # velocity of the cross-section, extruded along y
     if os.path.exists(path("input_velocity_0.txt")):
         V2 = np.loadtxt(path("input_velocity_0.txt")).reshape(Nz, Nx, 2)
         V3 = np.zeros((Nz, Ny, Nx, 3))
@@ -844,7 +998,7 @@ def write_scenario_3d(svg_file, output_dir=".", plots=True, scripts=True, system
         f.write(f"3D scenario (map view): Ly = {model.Ly / 1e3:g} km, Ny = {Ny} (dy = {model.Ly / (Ny - 1) / 1e3:g} km), "
                 f"{Nx} x {Ny} x {Nz} = {Nx * Ny * Nz} nodes, n_interfaces = {len(model.layers) - 1}\n")
         for fp in model.footprints:
-            extra = ", ".join(f"{k} = {fp[k] / 1e3:g} km" for k in MAP_KEYS if fp[k] is not None)
+            extra = _footprint_extra(fp)
             f.write(f"Footprint of {fp['label']} (id={fp['id']}): {fp['mask'].sum()} nodes{', ' + extra if extra else ''}\n")
     if zip_inputs:
         scenario.zip_inputs(output_dir)

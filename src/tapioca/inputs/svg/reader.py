@@ -146,7 +146,7 @@ from .materials import MandyocLayer, get_rheology
 from ._variables import SP_PARAMS
 
 __all__ = ["SVGInputError", "SVG_VERSION", "INKSCAPE_VERSION", "svg_versions", "read_setup", "read_units", "unit_layer", "layers_from_svg", "layers_to_builder", "write_interfaces",
-           "layer_indices", "slot_thickness", "layer_thickness",
+           "layer_indices", "slot_thickness", "layer_thickness", "same_material", "asthenosphere_indices",
            "plot_layers", "points_from_spacing", "EXPERIMENT_KEYS", "SETUP_LABEL", "SAMPLING"]
 
 
@@ -981,6 +981,20 @@ def layers_from_svg(svg_file, Lx, Lz, Nx, dz=100.0, setup_id=None, min_thickness
 def layer_indices(layers, label):
     '''Return the indices (position in the stack) of the layers with the given label.'''
     return [i for i, layer in enumerate(layers) if layer.layer_label == label]
+
+def same_material(a, b):
+    '''True if two layers have the same material (rheology and the 13 parameters of interfaces.txt).'''
+    return a.rheology_name == b.rheology_name and a.params == b.params
+
+def asthenosphere_indices(layers, label):
+    '''
+    Indices of the asthenosphere slots of the stack: the layers with the given label and the bodies with the same
+    material as one of them (e.g. the hot mantle below a ridge axis, drawn as a body so that it can be placed in the
+    map view of a 3D scenario). The LAB is the top of the first of these slots below the surface.
+    '''
+    ref = [layers[i] for i in layer_indices(layers, label)]
+    return [i for i, layer in enumerate(layers)
+            if layer.layer_label == label or any(same_material(layer, r) for r in ref)]
 
 def slot_thickness(layers, i, ix):
     '''Thickness [m] of the i-th layer of the stack at column(s) ix.'''

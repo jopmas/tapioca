@@ -52,7 +52,7 @@ from .reader import (SVG_NS, INKSCAPE_LABEL, SHAPE_TAGS, MAP_LABEL, SAMPLING, FU
                      column_runs, stack_from_columns)
 
 __all__ = ["PLAN_LABEL", "MAP_KEYS", "THERMAL_KEYS", "highlighted_layers", "has_map_view", "read_map", "Layers3D", "layers3d_from_svg",
-           "write_interfaces_3d", "plot_setup_3d", "plot_map_view", "write_scenario_3d"]
+           "write_interfaces_3d", "plot_setup_3d", "plot_map_view", "write_scenario_3d", "denok_3d"]
 
 PLAN_LABEL = "plan"  # label of the rectangle of the map view mapped to the domain in (x, y)
 FRAME_2D = 0.88  # width of the domain in the image of the numerical setup of a cross-section (fraction of its width)
@@ -1080,6 +1080,17 @@ def _write_column(fname, values, header):
         f.write("\n")
 
 
+def denok_3d(denok_2d, dz):
+    '''
+    Tolerance of the Uzawa loop (denok of param.txt) of a 3D run in SI units (nondimensionalization = False) from
+    the one of a 2D run: denok_2d * dz**2, with dz [m] the vertical spacing of the mesh. Mandyoc compares the norm
+    of the divergence residual G^T v with denok; in 3D this residual has one length more than in 2D, so the 1e-14
+    of the 2D scenarios is about dz**2 times too strict in 3D (e.g. 2.5e-7 with dz = 5 km), and the Uzawa loop
+    does not converge (rft3d tests on Hypatia, Dec 2026).
+    '''
+    return denok_2d * dz**2
+
+
 def write_scenario_3d(svg_file, output_dir=".", plots=True, scripts=True, system=None, ncores=None,
                       mandyoc_options="", post_processing=True, zip_inputs=True, job_name=None, mail_user=None,
                       qos=None, time_limit=None, scenario=None, dy=None, verbose=True, **params):
@@ -1095,7 +1106,8 @@ def write_scenario_3d(svg_file, output_dir=".", plots=True, scripts=True, system
       - input_velocity_0.txt: the velocity of the cross-section (vx, vz), extruded along y, with vy = 0;
       - param.txt: dimensions = 3, ny, ly and n_interfaces of the 3D stack; the front (y = 0) and back (y = Ly)
         faces with free slip (normal velocity fixed, tangential free) and the temperature condition of the left
-        and right sides.
+        and right sides. Without nondimensionalization, denok is scaled by dz**2 (dz in m), unless it is given
+        in the SVG or as a keyword argument (see denok_3d).
 
     The nodes of the ASCII fields follow Mandyoc: x first, then y, then z (node (k * Ny + j) * Nx + i). The
     velocity does not depend on y. The temperature follows the lithosphere of each row: the LAB moves with the
@@ -1166,6 +1178,9 @@ def write_scenario_3d(svg_file, output_dir=".", plots=True, scripts=True, system
     for key in ("magmatic_layer", "water_interface"):  # IDs of layers of the 2D stack
         if key in values:
             changed[key] = str(index_3d(int(values[key])))
+    if "denok" not in params and "denok" not in scenario.svg_params and \
+            values.get("nondimensionalization", "False").lower() != "true":
+        changed["denok"] = f"{denok_3d(float(values['denok']), scenario.dz):.6g}"
     side_temperature = values.get("left_temperature", "fixed")
     added = {"front_normal_velocity": "fixed", "front_tangential_velocity": "free",
              "back_normal_velocity": "fixed", "back_tangential_velocity": "free",

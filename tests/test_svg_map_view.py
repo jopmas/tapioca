@@ -237,6 +237,23 @@ def test_write_scenario_3d(tmp_path):
     assert np.allclose(V[..., 1], 0) and np.abs(V[..., 0]).max() > 0 and np.allclose(V, V[:, :1])
     assert np.loadtxt(out / "interfaces.txt", skiprows=13).shape == (Nx * Ny, len(model.layers) - 1)
     assert not (out / "vel_bc.txt").exists()
+    # denok of 2D scaled by dz**2 (dz = 10 km): 1e-14 * 1e8
+    assert np.isclose(float(params["denok"]), 1e-14 * scenario.dz**2) and np.isclose(float(params["denok"]), 1e-6)
+
+
+def test_write_scenario_3d_denok_given(tmp_path):
+    '''A denok given as a keyword argument is written as it is, without the scaling by dz**2.'''
+    from tapioca.inputs.svg import write_scenario_3d
+    svg = _svg(tmp_path, '<rect id="s1" inkscape:label="weak_seed" x="380" y="0" width="20" height="400"/>',
+               setup_extra="Ly = 400 km\ndy = 50 km\nregime = rifting\nvelocity = 1 cm/yr")
+    out = tmp_path / "inputs"
+    with quiet():
+        scenario = SVGScenario(svg, section=True, dx=20, dz=10, asthenosphere_label="mantle", verbose=False)
+        write_scenario_3d(svg, out, scenario=scenario, plots=False, scripts=False, zip_inputs=False,
+                          verbose=False, denok=3e-9)
+    params = {k.strip(): v.split("#")[0].strip() for k, v in (line.split("=", 1) for line in
+              (out / "param.txt").read_text().splitlines() if "=" in line and not line.startswith("#"))}
+    assert float(params["denok"]) == 3e-9
 
 
 def test_write_scenario_3d_zero_thickness_layers(tmp_path):

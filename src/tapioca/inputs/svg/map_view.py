@@ -48,7 +48,7 @@ from .reader import read_setup
 from .reader import (SVG_NS, INKSCAPE_LABEL, SHAPE_TAGS, MAP_LABEL, SAMPLING, FULL_WIDTH_TOL, layers_from_svg,
                      layer_indices,
                      layer_material, map_elements, parse_thickness, parse_quantity, path_contains, shape_to_mplpath,
-                     unit_layer, layers_to_builder, asthenosphere_indices,
+                     unit_layer, layers_to_builder, asthenosphere_indices, lab_slots, lab_depth,
                      column_runs, stack_from_columns)
 
 __all__ = ["PLAN_LABEL", "MAP_KEYS", "THERMAL_KEYS", "highlighted_layers", "has_map_view", "read_map", "Layers3D", "layers3d_from_svg",
@@ -984,27 +984,24 @@ def _add_zero_layers(model, scenario):
 def _temperature_3d(model, scenario, index_3d, T2):
     '''
     Initial temperature (Nz, Ny, Nx) of a 3D scenario. Each row y is solved as the cross-section is
-    (SVGScenario.build_temperature: steady-state conduction in the lithosphere, from 0 oC at the surface to TP at
+    (SVGScenario.solve_conduction: steady-state conduction in the lithosphere, from 0 oC at the surface to TP at
     the LAB, and the mantle adiabat below it), with the layers of that row, so that the lithosphere that changes
     along y (e.g. the hot mantle below ridge segments offset by a transform fault) has its own temperature. Rows
-    with the same layers are solved once. The LAB of each column is the top of the first asthenosphere slot below
-    the surface (reader.asthenosphere_indices: the asthenosphere and the bodies with its material).
-    Scenarios whose temperature is not solved from the layers (isothermal, preset_initial_temperature,
-    custom_temp_field) keep the temperature of the cross-section (T2, (Nz, Nx)), extruded along y.
+    with the same layers are solved once. The LAB of each column is found as in the cross-section (reader.lab_slots:
+    the top of the first asthenosphere slot below the surface, the asthenosphere and the bodies with its material).
+    Scenarios whose temperature is not solved from the layers (SVGScenario.temperature_from_layers is False:
+    isothermal, preset_initial_temperature, custom_temp_field) keep the temperature of the cross-section (T2,
+    (Nz, Nx)), extruded along y.
     Then the bodies of the map view with dT get their excess of temperature (_add_body_temperature).
     '''
-    from ..generic_input_classes import TemperatureFieldBuilder
     Nx, Ny, Nz = model.Nx, model.Ny, scenario.Nz
     layers = model.layers
-    solved = not (scenario.isothermal or scenario.preset_initial_temperature is not None
-                  or scenario.custom_temp_field is not None)
-    if not solved:
+    if not scenario.temperature_from_layers:
         print("Warning: the initial temperature is not solved from the layers (isothermal, preset_initial_temperature "
               "or custom_temp_field): the temperature of the cross-section is extruded along y.")
         T3 = np.repeat(T2[:, None, :], Ny, axis=1)
     else:
         surface_id = len(layers) - 2 if scenario.water_layer is None else index_3d(scenario.water_layer) - 1
-        ast = asthenosphere_indices(layers, scenario.asthenosphere_label)
         T3 = np.empty((Nz, Ny, Nx))
         done = {}
         for j in range(Ny):
@@ -1018,23 +1015,12 @@ def _temperature_3d(model, scenario, index_3d, T2):
                 new = copy.copy(layer)
                 new.interface = layer.interface[j].copy()
                 row.append(new)
-            lab = np.full(Nx, np.nan)
-            for i in range(surface_id, -1, -1):  # from the surface down
-                top = row[i + 1].interface
-                new = np.isnan(lab) & (row[i].interface - top > 0) & (i in ast)
-                lab[new] = top[new]
-            lab = np.where(np.isnan(lab), row[min(max(ast) + 1, len(row) - 1)].interface if ast else model.Lz, lab)
+            lab = lab_depth(row, lab_slots(row, scenario.asthenosphere_label))
             with contextlib.redirect_stdout(io.StringIO()):  # the messages of the builders, once per row
                 builder = layers_to_builder(row, model.Lx, model.Lz, Nz=Nz, seed_label=scenario.seed_label)
                 builder.create_materials_fields()
-                tb = TemperatureFieldBuilder(builder, LAB_interface=-lab, surface_interface=surface_id,
-                                             c_cap=scenario.heat_capacity, g=-scenario.gravity_acceleration,
-                                             alpha=scenario.thermal_expansion_coefficient)
-                tb.apply_linear_temperature(t_pot=scenario.TP)
-                if scenario.temperature_solver == "2D":
-                    tb.solve_heat_2D()
-                else:
-                    tb.solve_heat_1D()
+                tb = scenario.new_temperature_builder(builder, lab, surface_id)
+                scenario.solve_conduction(tb)
                 builder.create_temperature_field(tb)
             T3[:, j, :] = builder.DTree.fields.temperature.values
         if scenario.verbose:

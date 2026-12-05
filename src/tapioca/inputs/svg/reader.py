@@ -1005,6 +1005,31 @@ def layer_thickness(layers, label, ix):
     '''Total thickness [m] of the layers with the given label at column(s) ix.'''
     return sum(slot_thickness(layers, i, ix) for i in layer_indices(layers, label))
 
+def lab_slots(layers, label):
+    '''
+    Slot of the stack whose top is the LAB in each column: going down from the surface, the first asthenosphere slot
+    (asthenosphere_indices) with some thickness in the column. With one asthenosphere slot (a drawn initial scenario)
+    it is that slot in every column. In a deformed state (e.g. the final state of a simulation) the asthenosphere may
+    get more than one slot, with zero thickness in most columns, and the highest one would put the LAB at the base of
+    the crust there; a lithospheric body inside the asthenosphere (e.g. a drip) stays below the LAB. Columns without
+    asthenosphere take the highest slot labelled label. Bodies with the material of the asthenosphere (e.g. the hot
+    mantle below a ridge axis) are asthenosphere slots too.
+    Used by SVGScenario (the cross-section) and by the rows of a 3D scenario (map_view._temperature_3d).
+    '''
+    Nx = len(layers[0].interface)
+    idx_lab = np.full(Nx, max(layer_indices(layers, label)))
+    found = np.zeros(Nx, dtype=bool)
+    for i in sorted(asthenosphere_indices(layers, label), reverse=True):
+        filled = ~found & (slot_thickness(layers, i, np.arange(Nx)) > 0)
+        idx_lab[filled] = i
+        found |= filled
+    return idx_lab
+
+def lab_depth(layers, idx_lab):
+    '''Depth [m] of the LAB in each column: the top of the slot idx_lab (lab_slots) of the column.'''
+    tops = np.array([layer.interface for layer in layers[1:]] + [np.zeros(len(idx_lab))])
+    return tops[idx_lab, np.arange(len(idx_lab))]
+
 
 def layers_to_builder(layers, Lx, Lz, Nz=2, path=".", seed_label="weak_seed", verbose=False):
     '''

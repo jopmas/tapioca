@@ -120,7 +120,7 @@ from ... import __version__
 from .reader import (SVGInputError, SETUP_LABEL, MIN_THICKNESS, SAMPLING, EXPERIMENT_KEYS, SVG_VERSION, INKSCAPE_VERSION,
                      svg_versions, read_setup, layers_from_svg, layers_to_builder, points_from_spacing, parse_quantity,
                      layer_indices, slot_thickness, layer_thickness, unit_layer, MAP_LABEL,
-                     asthenosphere_indices)
+                     lab_slots)
 from .map_view import has_map_view
 
 # (setting, minimum, value must be greater than the minimum): used in param.txt and in the initial temperature
@@ -812,23 +812,10 @@ class SVGScenario(SVGChecks, VerboseExtension):
 
     def _find_lab(self):
         '''
-        Slot of the stack whose top is the LAB in each column (Nx): going down from the surface, the first
-        asthenosphere slot with some thickness in the column. With one asthenosphere slot (a drawn initial
-        scenario) it is that slot in every column. In a deformed state (e.g. the final state of a simulation)
-        the asthenosphere may get more than one slot, with zero thickness in most columns, and the highest one
-        would put the LAB at the base of the crust there; a lithospheric body inside the asthenosphere (e.g. a
-        drip) stays below the LAB. Columns without asthenosphere take the highest asthenosphere slot. Bodies with
-        the material of the asthenosphere (e.g. the hot mantle below a ridge axis) are asthenosphere slots too.
+        Slot of the stack whose top is the LAB in each column (Nx), see reader.lab_slots (the same rule is used
+        by the rows of a 3D scenario).
         '''
-        idx_lab = np.full(self.Nx, self.idx_ast)
-        found = np.zeros(self.Nx, dtype=bool)
-        ## NOTE (Claude): bodies with the material of the asthenosphere (e.g. the mantle below a ridge axis) count as
-        ## asthenosphere (asthenosphere_indices); with only the asthenosphere layer it is the same as before
-        for i in sorted(asthenosphere_indices(self.layers, self.asthenosphere_label), reverse=True):
-            filled = ~found & (slot_thickness(self.layers, i, np.arange(self.Nx)) > 0)
-            idx_lab[filled] = i
-            found |= filled
-        return idx_lab
+        return lab_slots(self.layers, self.asthenosphere_label)
 
     ###########################################################################
     # Profiles for the plots
@@ -905,19 +892,14 @@ class SVGScenario(SVGChecks, VerboseExtension):
         '''
         ## NOTE (Claude): the LAB is given as its z along x (column by column, _find_lab) instead of the interface
         ## idx_ast, which is the LAB only when the asthenosphere has one slot
-        self.temperature_builder = TemperatureFieldBuilder(self.builder, LAB_interface=-(self.thickness_sa + self.thickness_litho),
-                                                           surface_interface=self.surface_id, c_cap=self.heat_capacity,
-                                                           g=-self.gravity_acceleration, alpha=self.thermal_expansion_coefficient)
+        self.temperature_builder = self.new_temperature_builder(self.builder, self.thickness_sa + self.thickness_litho,
+                                                                self.surface_id)
         if(self.isothermal and self.preset_initial_temperature is None):
             self.temperature_builder.t_pot = self.TP
             self.temperature_builder.temperature.values = np.zeros_like(self.temperature_builder.temperature.values)
             self._print_verbose("Isothermal scenario (temperature_difference = 0): initial temperature of 0 oC")
         elif(self.preset_initial_temperature is None):
-            self.temperature_builder.apply_linear_temperature(t_pot=self.TP)
-            if(self.temperature_solver == '2D'):
-                self.temperature_builder.solve_heat_2D()
-            else:
-                self.temperature_builder.solve_heat_1D()
+            self.solve_conduction(self.temperature_builder)
         ## NOTE (Claude): 2D field of the preliminary scenario as it is (scenario that starts from its final state),
         ## without the steady-state solver, whose field would be replaced
         elif(self.preset_temperature_mode == 'field'):
@@ -961,6 +943,36 @@ class SVGScenario(SVGChecks, VerboseExtension):
         self.builder.create_temperature_field(self.temperature_builder)
         self.T = self.builder.DTree.fields.temperature.values #(Nz, Nx)
         return self.T
+
+    @property
+    def temperature_from_layers(self):
+        '''
+        True if build_temperature solves the temperature from the layers alone (steady-state conduction, see
+        solve_conduction), so that it can be solved again with other layers (the rows of a 3D scenario,
+        map_view._temperature_3d). False for isothermal scenarios, preset_initial_temperature and
+        custom_temp_field. A new branch of build_temperature must be reflected here.
+        '''
+        return not (self.isothermal or self.preset_initial_temperature is not None or self.custom_temp_field is not None)
+
+    def new_temperature_builder(self, builder, lab, surface_id):
+        '''
+        TemperatureFieldBuilder of builder (a MandyocBuilder) with the thermal settings of the scenario. lab is the
+        depth [m] of the LAB in each column (Nx) and surface_id the interface ID of the surface.
+        '''
+        return TemperatureFieldBuilder(builder, LAB_interface=-lab, surface_interface=surface_id, c_cap=self.heat_capacity,
+                                       g=-self.gravity_acceleration, alpha=self.thermal_expansion_coefficient)
+
+    def solve_conduction(self, temperature_builder):
+        '''
+        Steady-state conduction in the lithosphere of temperature_builder (new_temperature_builder): 0 oC at the
+        surface and TP at the LAB, the mantle adiabat below it, and temperature_solver '2D' (solve_heat_2D) or
+        'columns' (solve_heat_1D).
+        '''
+        temperature_builder.apply_linear_temperature(t_pot=self.TP)
+        if(self.temperature_solver == '2D'):
+            temperature_builder.solve_heat_2D()
+        else:
+            temperature_builder.solve_heat_1D()
 
     ###########################################################################
     # Velocity boundary conditions

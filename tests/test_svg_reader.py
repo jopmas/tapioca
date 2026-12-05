@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from tapioca.inputs.svg import INKSCAPE_VERSION, SVG_VERSION, SVGInputError, SVGScenario, svg_versions, layers_from_svg, layers_to_builder, read_setup, read_units, write_interfaces
-from tapioca.inputs.svg.reader import eval_number, parse_description, layer_thickness
+from tapioca.inputs.svg.reader import eval_number, parse_description, layer_thickness, lab_slots, lab_depth
 
 from conftest import SVG_SCENARIOS, quiet, svg_path
 
@@ -164,3 +164,21 @@ def test_names_of_interfaces_parameters_in_the_description():
     _, props, _ = parse_description("wet quartz\nscale_factor = 1.0\ndensity = 2700\nradiogenic_heat = 1e-10\n"
                                     "thermal_diffusivity = 1e-6\nweak_seed_strain = 0.5", "test")
     assert props == {"C": 1.0, "rho": 2700.0, "H": 1e-10, "k": 1e-6, "weakening_seed": 0.5}
+
+
+def test_lab_slots_and_depth():
+    """LAB of each column, shared by the cross-section and the rows of a 3D scenario: the top of the first
+    asthenosphere slot with some thickness below the surface (bodies with its material included); columns without
+    asthenosphere take the highest slot labelled asthenosphere."""
+    from types import SimpleNamespace
+    def layer(label, rheology, rho, base):  # base: depth [m] of the base of the layer in each column
+        return SimpleNamespace(layer_label=label, rheology_name=rheology, params={"rho": rho},
+                               interface=np.array(base, dtype=float))
+    layers = [layer("asthenosphere", "wet olivine", 3300.0, [300e3, 300e3, 300e3]),  # bottom to top
+              layer("lithosphere", "dry olivine", 3300.0, [150e3, 150e3, 300e3]),    # column 2: no asthenosphere
+              layer("ridge", "wet olivine", 3300.0, [50e3, 100e3, 50e3]),            # body of asthenosphere material
+              layer("crust", "wet quartz", 2700.0, [50e3, 50e3, 50e3]),
+              layer("air", "air", 1.0, [20e3, 20e3, 20e3])]
+    idx = lab_slots(layers, "asthenosphere")
+    assert list(idx) == [0, 2, 0]  # asthenosphere; ridge (50 km thick at column 1); fallback
+    assert list(lab_depth(layers, idx)) == [150e3, 50e3, 300e3]

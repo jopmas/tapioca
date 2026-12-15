@@ -63,4 +63,10 @@ python $PATH_TO_TAPIOCA/tapioca/src/postrunning/zarr2netcdf.py $SCENARIO_PATH [v
 
 It needs `zarr` and `h5netcdf` (environment `tapioca`); the times are read in parallel threads (`ZARR2NC_THREADS`,
 default: the number of cores). The trajectories follow the particles printed in step 0 (`reference_timestep = 0`, as
-in mandyocjll) and also have their `strain`. The Julia scripts are unchanged and keep converting the text outputs.
+in mandyocjll) and also have their `strain`. With `netcdf_output = True` in `param.txt` (Mandyoc of the same branch, and mandyocjll), the `.nc` files are written by
+the run itself, with the same names, dimensions, units, types and attributes (chunks of one step, shuffle and deflate
+level 1), and need no conversion: `zarr2netcdf.py` only writes `times.csv` from them, and the run scripts of tapioca
+call it in the same place. This is the most compact and fastest of the formats tested (about 20% smaller than the
+Zarr stores and 16 times smaller than the text outputs on the craton collision scenario).
+
+The Julia scripts are unchanged and keep converting the text outputs.

@@ -92,6 +92,7 @@ def test_run_script_post_processing_of_zarr_outputs(written):
     # zarr2netcdf.py for the mandyoc_<step>.zarr outputs, the Julia scripts otherwise
     assert run.index("mpirun") < run.index("zarr2netcdf.py") < run.index("meshes2netcdf.jl") < run.index("bash zipper.sh")
     assert 'elif command -v "$JULIA"' in run
+    assert "[ -f temperature.nc ]" in run   # .nc written by Mandyoc (netcdf_output = True): only times.csv
 
 
 def test_param_txt_matches_the_scenario(written):

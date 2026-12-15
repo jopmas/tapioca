@@ -92,3 +92,20 @@ def test_only_the_given_variables(converted):
     finally:
         os.chdir(cwd)
     assert sorted(p.name for p in converted.glob("*.nc")) == ["velocity.nc"]
+
+
+def test_netcdf_written_by_mandyoc(tmp_path):
+    '''netcdf_output = True: the .nc files exist already, only times.csv is written and they are not touched.'''
+    h5netcdf = pytest.importorskip("h5netcdf")
+    with h5netcdf.File(tmp_path / "temperature.nc", "w") as f:
+        f.dimensions["time"] = 3
+        f.create_variable("time", ("time",), np.float64, data=np.array([0.0, 0.5, 1.0]))
+        f.create_variable("step", ("time",), np.int32, data=np.array([0, 50, 100], dtype=np.int32))
+    before = (tmp_path / "temperature.nc").read_bytes()
+    cwd = os.getcwd()
+    try:
+        load_script().main([str(tmp_path)])
+    finally:
+        os.chdir(cwd)
+    assert (tmp_path / "times.csv").read_text().splitlines() == ["step,time_myr", "0,0.0", "50,0.5", "100,1.0"]
+    assert (tmp_path / "temperature.nc").read_bytes() == before

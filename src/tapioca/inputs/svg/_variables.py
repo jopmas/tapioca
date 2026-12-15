@@ -90,8 +90,9 @@ JULIA=${JULIA:-julia}
 PYTHON=${PYTHON:-python}
 
 # Zarr outputs of Mandyoc (zarr_output = True in param.txt: one <variable>.zarr per variable, as mandyocjll):
-# zarr2netcdf.py writes the same .nc files as the Julia scripts below, which convert the text outputs
-if [ -d temperature.zarr ] && [ -f "$TAPIOCA_DIR/src/postrunning/zarr2netcdf.py" ]; then
+# zarr2netcdf.py writes the same .nc files as the Julia scripts below, which convert the text outputs. With
+# netcdf_output = True, Mandyoc writes the .nc files itself and the script only writes times.csv.
+if { [ -d temperature.zarr ] || [ -f temperature.nc ]; } && [ -f "$TAPIOCA_DIR/src/postrunning/zarr2netcdf.py" ]; then
     "$PYTHON" "$TAPIOCA_DIR/src/postrunning/zarr2netcdf.py" "$PWD"
 elif command -v "$JULIA" > /dev/null && [ -f "$TAPIOCA_DIR/src/postrunning/meshes2netcdf.jl" ]; then
     "$JULIA" -t $NUMBER_OF_CORES "$TAPIOCA_DIR/src/postrunning/meshes2netcdf.jl" "$PWD"

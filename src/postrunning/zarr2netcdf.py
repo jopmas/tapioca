@@ -11,6 +11,9 @@ jopmas/mandyoc_jpm), Mandyoc writes one Zarr v2 store per variable, in the layou
 trajectories) and ``time`` in float64 as there, and ``times.csv`` is written. The values come with full precision
 instead of the 6 significant digits of the text files.
 
+With ``netcdf_output = True`` (Mandyoc and mandyocjll), the ``.nc`` files are written directly, with the same
+contents, and this script only writes ``times.csv`` from them.
+
 The Julia scripts are unchanged and keep converting the text outputs.
 
 Usage: python zarr2netcdf.py SCENARIO_DIR [variable ...]   (default: every <variable>.zarr of the folder)
@@ -82,12 +85,29 @@ def write_times_csv(name):
         writer.writerows([[int(s), str(np.float32(t))] for s, t in zip(group['step'][...], group['time'][...])])
 
 
+def write_times_csv_from_nc(name):
+    '''times.csv (step, time_myr) from the time and step of <name>.nc written by Mandyoc (netcdf_output = True).'''
+    with h5netcdf.File(f'{name}.nc', 'r') as f:
+        steps, times = f['step'][...], f['time'][...]
+    with open('times.csv', 'w', newline='') as fcsv:
+        writer = csv.writer(fcsv)
+        writer.writerow(['step', 'time_myr'])
+        writer.writerows([[int(s), str(np.float32(t))] for s, t in zip(steps, times)])
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('scenario_dir')
     parser.add_argument('variables', nargs='*', help='stores to convert (default: every <variable>.zarr)')
     args = parser.parse_args(argv)
     os.chdir(args.scenario_dir)
+
+    direct = [n for n in STORES if os.path.isfile(f'{n}.nc')]
+    if direct and not any(os.path.isdir(f'{n}.zarr') for n in STORES):
+        # netcdf_output = True: Mandyoc already wrote the .nc files, there is nothing to convert
+        write_times_csv_from_nc(direct[0])
+        print(f'NetCDF outputs written by Mandyoc ({"; ".join(direct)}): only times.csv was written')
+        return
 
     names = args.variables or [n for n in STORES if os.path.isdir(f'{n}.zarr')]
     names += [] if args.variables else sorted(p[:-5] for p in os.listdir('.')
